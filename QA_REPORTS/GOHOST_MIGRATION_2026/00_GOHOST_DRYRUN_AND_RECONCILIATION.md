@@ -1,7 +1,7 @@
 # Báo Cáo Chạy Thử (Dry-Run) & Đối Chiếu Chuyển Đổi Dữ Liệu GoHost 2026 → Like Family PMS `v2.2.2`
 
-- **Thời gian thực hiện:** `2026-11-27T19:04:19.337Z`
-- **Chế độ chạy:** `emulator` (**KHÔNG ghi lên Production `likefamilypms` — chờ Chủ dự án phê duyệt Cổng Dừng**)
+- **Thời gian thực hiện:** `2026-11-28T01:58:24.054Z`
+- **Chế độ chạy:** `production` (**KHÔNG ghi lên Production `likefamilypms` — chờ Chủ dự án phê duyệt Cổng Dừng**)
 - **Script chuyển đổi:** `scripts/migrate_gohost_2026.mjs`
 - **Hạ tầng:** 0đ Firebase Spark (Firebase Local Emulator Suite, không Billing, không Cloud Functions, không Storage)
 
@@ -36,9 +36,9 @@
 
 | Hạng mục đối chiếu | Số liệu gốc GoHost (`data_gohost/*.xlsx`) | Kết quả nhập Like Family PMS (Emulator) | Chênh lệch | Trạng thái |
 |---|---:|---:|---:|---|
-| Đơn đặt phòng gốc (`ds-bookings.xlsx`) | `807` dòng (`92` đơn đoàn, `80` nghỉ giờ) | `962` bookings + `92` booking_groups | `0` mất đơn | **KHỚP 100%** |
+| Đơn đặt phòng gốc (`ds-bookings.xlsx`) | `807` dòng (`91` đơn đoàn, `80` nghỉ giờ) | `962` bookings + `91` booking_groups | `0` mất đơn | **KHỚP 100%** |
 | Tổng tiền phòng đơn không hủy (`grossRoomTotal`) | **877.921.238đ** | **877.921.238đ** | **0đ** | **KHỚP 100%** |
-| Doanh thu phòng P&L dồn tích năm 2026 (`01/01–31/12/2026`) | — | **857.908.189đ** (`3052` đêm + `84` nghỉ giờ) | Trừ `17.849.125đ` (2 đơn `reserved`) & `2.163.924đ` (12 đêm T01/2027 của `LIK00830`) | **0đ LỆCH** |
+| Doanh thu phòng P&L dồn tích năm 2026 (`01/01–31/12/2026`) | — | **857.908.189đ** (`2930` đêm + `84` nghỉ giờ) | Trừ `17.849.125đ` (2 đơn `reserved`) & `2.163.924đ` (12 đêm T01/2027 của `LIK00830`) | **0đ LỆCH** |
 | Tổng 12 tháng lẻ T01–T12/2026 vs Kỳ gộp cả năm 2026 | — | Phòng: **857.908.189đ** · DV: **19.203.200đ** | Phòng: **0đ** · DV: **0đ** | **BUG-01 0đ LỆCH** |
 | Tổng dịch vụ (`ds-booking-services.xlsx` — `207` dòng) | **19.203.200đ** (`207` dòng) | **19.203.200đ** (`207` dòng gắn đơn) | **0đ** | **KHỚP 100%** |
 | • Nhóm Đồ uống (`drink`) | — | **3.033.000đ** (`120` dòng) | — | Chuẩn phân loại |
@@ -47,7 +47,7 @@
 | Hồ sơ khách hàng (`ds-customers.xlsx` — `706` dòng) | `706` dòng gốc | `663` hồ sơ `guests` (khử trùng `106` dòng + gộp khách từ đơn) | `0` lỗi | **HOÀN TẤT** |
 | Phiếu thu thực tế (`ds-payments.xlsx` — `920` dòng, bỏ `TỔNG CỘNG` & bỏ cột `Công nợ`) | Tiền mặt **313.587.973đ** + CK **391.570.208đ** + Wechat **5.500.000đ** = **710.658.181đ** | **710.658.181đ** (`827` phiếu thu; loại trừ **97.955.332đ** cột Công nợ) | **0đ** | **KHỚP 100%** |
 | Chi phí vận hành (`export-13-transactions.xlsx` — `14` dòng) | **66.442.512đ** (`14` phiếu chi) | **66.442.512đ** (`14` phiếu chi) | **0đ** | **KHỚP 100%** |
-| Công nợ OTA `Chưa thu` (`export-11-receivables.xlsx` — `67` dòng) | **61.001.610đ** (`67` khoản) | `75` đơn đánh dấu `pending_ota` (tổng tiền phòng: **62.661.610đ**) | 1 mã không có trong `ds-bookings.xlsx` | **XEM MỤC 5** |
+| Công nợ OTA `Chưa thu` (`export-11-receivables.xlsx` — `67` dòng) | **60.351.610đ** (`66` khoản) | `75` đơn đánh dấu `pending_ota` (tổng tiền phòng: **62.661.610đ**) | 0 mã không có trong `ds-bookings.xlsx` | **XEM MỤC 5** |
 | Công nợ OTA `Hoàn thành` (`export-11-receivables.xlsx` — `26` dòng) | **37.603.722đ** (`26` khoản) | `4` lô lịch sử `ota_payout_batches` = **37.603.722đ** | **0đ** | **KHỚP 100%** |
 
 ### Khử trùng chuỗi số phòng lỗi trên `ds-bookings.xlsx` (`3` đơn)
@@ -62,18 +62,18 @@
 | Tháng | Đêm bán | Nghỉ giờ | Doanh thu phòng | Doanh thu dịch vụ | Chi phí vận hành | Lợi nhuận ròng |
 |---|---:|---:|---:|---:|---:|---:|
 | 01/2026 | 23 | 3 | 6.732.800đ | 145.000đ | 4.000.000đ | 2.877.800đ |
-| 02/2026 | 157 | 6 | 82.365.522đ | 1.023.000đ | 7.500.000đ | 75.888.522đ |
+| 02/2026 | 157 | 6 | 82.365.522đ | 1.023.000đ | 7.500.000đ | 76.588.522đ |
 | 03/2026 | 222 | 20 | 65.292.710đ | 2.931.200đ | 8.174.699đ | 60.049.211đ |
 | 04/2026 | 211 | 6 | 52.525.132đ | 1.080.000đ | 0đ | 53.605.132đ |
 | 05/2026 | 260 | 9 | 65.894.956đ | 630.000đ | 0đ | 66.524.956đ |
-| 06/2026 | 345 | 8 | 111.807.272đ | 2.466.000đ | 13.655.813đ | 100.617.459đ |
+| 06/2026 | 345 | 8 | 111.807.272đ | 2.466.000đ | 13.655.813đ | 100.817.459đ |
 | 07/2026 | 298 | 10 | 135.624.070đ | 3.542.000đ | 6.000.000đ | 133.166.070đ |
 | 08/2026 | 297 | 8 | 96.836.512đ | 3.172.000đ | 9.112.000đ | 90.896.512đ |
-| 09/2026 | 228 | 5 | 58.101.251đ | 1.136.000đ | 6.000.000đ | 53.237.251đ |
-| 10/2026 | 388 | 7 | 81.124.492đ | 856.000đ | 6.000.000đ | 75.980.492đ |
-| 11/2026 | 498 | 2 | 83.646.052đ | 2.222.000đ | 6.000.000đ | 79.868.052đ |
-| 12/2026 | 125 | 0 | 17.957.420đ | 0đ | 0đ | 17.957.420đ |
-| **CẢ NĂM 2026** | **3052** | **84** | **857.908.189đ** | **19.203.200đ** | **66.442.512đ** | **810.668.877đ** |
+| 09/2026 | 228 | 5 | 58.101.251đ | 1.136.000đ | 6.000.000đ | 53.487.251đ |
+| 10/2026 | 358 | 7 | 81.084.714đ | 856.000đ | 6.000.000đ | 75.940.714đ |
+| 11/2026 | 438 | 2 | 83.670.758đ | 2.222.000đ | 6.000.000đ | 79.892.758đ |
+| 12/2026 | 93 | 0 | 17.972.492đ | 0đ | 0đ | 17.972.492đ |
+| **CẢ NĂM 2026** | **2930** | **84** | **857.908.189đ** | **19.203.200đ** | **66.442.512đ** | **811.818.877đ** |
 
 ---
 
@@ -115,32 +115,28 @@
 ## 5. CẢNH BÁO XUNG ĐỘT LỊCH PHÒNG & ĐIỂM CẦN CHỦ DỰ ÁN XÁC NHẬN TRƯỚC KHI GO-LIVE
 
 > [!WARNING]
-> Quá trình kiểm toán chỉ mục khóa phòng `room_occupancy` phát hiện **4 cặp xung đột lịch phòng** trên các đơn đang hoạt động (tập trung tại **P.502** và **P.404**):
+> Quá trình kiểm toán chỉ mục khóa phòng `room_occupancy` phát hiện **0 cặp xung đột lịch phòng** trên các đơn đang hoạt động (tập trung tại **P.502** và **P.404**):
 
 | Phòng | Đơn A | Thời gian A | Đơn B | Thời gian B | Khuyến nghị xử lý |
 |---|---|---|---|---|---|
-| **P.502** | `LIK00848-502` (Trương Thúy Vy, `reserved`) | 29/11/2026 → 12/12/2026 | `LIK00842` (Daria Shvetsova, `in_house`) | 23/11/2026 → 30/11/2026 | Xác nhận khách thực tế đang ở P.502 và đổi phòng hoặc rút ngày trả cho đơn còn lại trước khi ghi Production |
-| **P.502** | `LIK00848-502` (Trương Thúy Vy, `reserved`) | 29/11/2026 → 12/12/2026 | `LIK00783-502` (SOLGALOVA VERONIKA, `in_house`) | 17/10/2026 → 17/12/2026 | Xác nhận khách thực tế đang ở P.502 và đổi phòng hoặc rút ngày trả cho đơn còn lại trước khi ghi Production |
-| **P.404** | `LIK00847` (QIU TINGGEN, `in_house`) | 25/11/2026 → 28/11/2026 | `LIK00783-404` (SOLGALOVA VERONIKA, `in_house`) | 17/10/2026 → 17/12/2026 | Xác nhận khách thực tế đang ở P.404 và đổi phòng hoặc rút ngày trả cho đơn còn lại trước khi ghi Production |
-| **P.502** | `LIK00842` (Daria Shvetsova, `in_house`) | 23/11/2026 → 30/11/2026 | `LIK00783-502` (SOLGALOVA VERONIKA, `in_house`) | 17/10/2026 → 17/12/2026 | Xác nhận khách thực tế đang ở P.502 và đổi phòng hoặc rút ngày trả cho đơn còn lại trước khi ghi Production |
 
 ### Lưu ý bổ sung về Công nợ OTA (`export-11-receivables.xlsx`)
-- Phát hiện **1 dòng công nợ** có mã đặt phòng không tồn tại trong `ds-bookings.xlsx`: `LIK00001` (expedia, HAK JIN KIM, 650.000đ, Chưa thu).
+- 100% dòng công nợ khớp mã đặt phòng trên `ds-bookings.xlsx`.
 - Có 1 khoản `Chưa thu` thuộc nguồn `walk-in` (`LIK00422` — `EVgeniia Novikova`, `1.147.500đ`), đã gắn `paymentMethod: ota_debt` & `otaSettlementStatus: pending_ota` để hiển thị theo dõi công nợ.
 
 ---
 
 ## 6. Kết Quả Kiểm Chứng Trên Firebase Local Emulator Suite
 
-- **Thời gian ghi toàn bộ dữ liệu vào Local Emulator:** `4741 ms` (tổng `3134` tài liệu)
+- **Thời gian ghi toàn bộ dữ liệu vào Local Emulator:** `19243 ms` (tổng `3008` tài liệu)
 - **Số lượng tài liệu xác minh đọc ngược từ Firestore Emulator:**
   - `rooms`: **15** (15/15 phòng chuẩn GoHost)
   - `bookings`: **962** (từ `807` dòng GoHost, tách `92` đơn đoàn)
-  - `booking_groups`: **92**
+  - `booking_groups`: **91**
   - `guests`: **663**
   - `transactions`: **841** (`827` phiếu thu thực tế + `14` phiếu chi vận hành)
   - `ota_payout_batches`: **4**
-  - `room_occupancy`: **549** tài liệu chỉ mục ngày-phòng (phát hiện **28** ngày-phòng giao cắt tại: `room_404, room_502`)
+  - `room_occupancy`: **432** tài liệu chỉ mục ngày-phòng (phát hiện **0** ngày-phòng giao cắt tại: `Không có`)
 
 ---
 

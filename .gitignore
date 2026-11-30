@@ -5,6 +5,10 @@ dist
 .env.local
 .env.*.local
 backups
+Data_gohost
+data_gohost
+gohost_uiux
 .agent/skills
+tsconfig.tsbuildinfo
 *.log
 *.zip
