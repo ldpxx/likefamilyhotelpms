@@ -98,6 +98,10 @@ import {
   AppModal,
   CurrencyInput,
 } from './AppDialogs';
+import {
+  EditBookingDatesModal,
+  type EditBookingDatesSubmitPayload,
+} from './EditBookingDatesModal';
 
 export type BookingDetailTab = 'details' | 'occupants' | 'payment' | 'history';
 
@@ -210,12 +214,6 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
 
   // Stay Date & Time Edit Modal state (Requirement 2)
   const [stayModalTarget, setStayModalTarget] = useState<Booking | null>(null);
-  const [stayCheckIn, setStayCheckIn] = useState('');
-  const [stayCheckOut, setStayCheckOut] = useState('');
-  const [stayCheckInTime, setStayCheckInTime] = useState('14:00');
-  const [stayCheckOutTime, setStayCheckOutTime] = useState('12:00');
-  const [stayHourlyHours, setStayHourlyHours] = useState(2);
-  const [stayReason, setStayReason] = useState('');
 
   // Room & Guest Count Edit Modal state (Requirement 4.2)
   const [roomGuestsModalTarget, setRoomGuestsModalTarget] = useState<Booking | null>(null);
@@ -618,133 +616,53 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
 
   const openStayScheduleModal = (rb: Booking) => {
     setStayModalTarget(rb);
-    setStayCheckIn(rb.checkIn);
-    setStayCheckOut(rb.checkOut);
-    setStayCheckInTime(rb.checkInTime || defaultCiTime);
-    setStayCheckOutTime(rb.checkOutTime || defaultCoTime);
-    setStayHourlyHours(rb.hourlyHours || 2);
-    setStayReason('');
   };
 
-  const handleQuickExtendStay = (nightsDelta: number) => {
-    if (!stayModalTarget) return;
-    const baseOut = stayCheckOut > stayCheckIn ? stayCheckOut : addDays(stayCheckIn, 1);
-    const nextOut = addDays(baseOut, nightsDelta);
-    setStayCheckOut(nextOut);
-    setStayReason(`Gia hạn thêm +${nightsDelta} đêm (đến ${formatDateVN(nextOut)})`);
-  };
-
-  const stayConflictInfo = useMemo(() => {
-    if (!stayModalTarget || !stayCheckIn || !stayCheckOut) return null;
-    const isHourly = stayModalTarget.bookingMode === 'hourly';
-    if (!isHourly && stayCheckOut <= stayCheckIn) {
-      return 'Ngày trả phòng phải sau ngày nhận phòng ít nhất 1 đêm.';
-    }
-    if (
-      isRoomBlockedByMaintenance(
-        stayModalTarget.roomId,
-        maintenances,
-        stayCheckIn,
-        isHourly ? addDays(stayCheckIn, 1) : stayCheckOut
-      )
-    ) {
-      return `Phòng P.${stayModalTarget.roomNumber} đang có lịch bảo trì trong khoảng ngày đã chọn.`;
-    }
-    const candidate = {
-      bookingMode: stayModalTarget.bookingMode,
-      checkIn: stayCheckIn,
-      checkOut: isHourly ? stayCheckIn : stayCheckOut,
-      checkInTime: stayCheckInTime || defaultCiTime,
-      checkOutTime: stayCheckOutTime || defaultCoTime,
-      hourlyHours: stayHourlyHours,
-    };
-    const conflictBooking = bookings.find(
-      (b) =>
-        b.id !== stayModalTarget.id &&
-        b.roomId === stayModalTarget.roomId &&
-        isBookingBlockingCalendar(b.status) &&
-        doBookingIntervalsOverlap(
-          b,
-          candidate,
-          defaultCiTime,
-          defaultCoTime,
-          hotelConfig.hourlyCleaningBufferMinutes ?? 5
-        )
-    );
-    if (conflictBooking) {
-      return `Trùng lịch phòng P.${stayModalTarget.roomNumber} với đơn ${conflictBooking.bookingCode} — Khách: ${conflictBooking.primaryGuestName} (${formatDateVN(
-        conflictBooking.checkIn
-      )} → ${formatDateVN(conflictBooking.checkOut)}).`;
-    }
-    return null;
-  }, [
-    stayModalTarget,
-    stayCheckIn,
-    stayCheckOut,
-    stayCheckInTime,
-    stayCheckOutTime,
-    stayHourlyHours,
-    maintenances,
-    bookings,
-    defaultCiTime,
-    defaultCoTime,
-    hotelConfig.hourlyCleaningBufferMinutes,
-  ]);
-
-  const stayPreviewMetrics = useMemo(() => {
-    if (!stayModalTarget || !stayCheckIn || !stayCheckOut) return { nights: 0, total: 0 };
-    if (stayModalTarget.bookingMode === 'hourly') {
-      return { nights: 0, total: stayModalTarget.grossRoomTotal };
-    }
-    if (stayCheckOut <= stayCheckIn) return { nights: 0, total: 0 };
-    const rt = roomTypes.find((t) => t.id === stayModalTarget.roomTypeId);
-    const defTier = rt?.priceTiers.find((p) => p.isDefault) || rt?.priceTiers[0];
-    const fallbackRate =
-      stayModalTarget.dailyRates?.[stayModalTarget.dailyRates.length - 1]?.rate ||
-      stayModalTarget.dailyRates?.[0]?.rate ||
-      defTier?.price ||
-      400000;
-    const previewRates = buildDailyRates(
-      stayCheckIn,
-      stayCheckOut,
-      fallbackRate,
-      stayModalTarget.dailyRates
-    );
-    const total = Math.max(
-      0,
-      sumDailyRates(previewRates) - (stayModalTarget.discountAmount || 0)
-    );
-    return { nights: previewRates.length, total };
-  }, [stayModalTarget, stayCheckIn, stayCheckOut, roomTypes]);
-
-  const handleSaveStayScheduleModal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!stayModalTarget || stayConflictInfo) return;
-    const rt = roomTypes.find((t) => t.id === stayModalTarget.roomTypeId);
-    const defTier = rt?.priceTiers.find((p) => p.isDefault) || rt?.priceTiers[0];
+  const handleSaveStayScheduleModal = async (
+    payload: EditBookingDatesSubmitPayload
+  ) => {
+    const rt = roomTypes.find((t) => t.id === payload.booking.roomTypeId);
+    const defTier =
+      rt?.priceTiers.find((p) => p.isDefault) || rt?.priceTiers[0];
     setBusy(true);
     try {
       await updateBookingStaySchedule({
-        booking: stayModalTarget,
-        checkIn: stayCheckIn,
-        checkOut: stayCheckOut,
-        checkInTime: stayCheckInTime || defaultCiTime,
-        checkOutTime: stayCheckOutTime || defaultCoTime,
-        hourlyHours: stayHourlyHours,
+        booking: payload.booking,
+        checkIn: payload.checkIn,
+        checkOut: payload.checkOut,
+        checkInTime: payload.checkInTime,
+        checkOutTime: payload.checkOutTime,
+        hourlyHours: payload.hourlyHours,
         defaultNightRate: defTier?.price || 400000,
+        pricingMode: payload.pricingMode,
+        pricingModeLabel: payload.pricingModeLabel,
+        dailyRates: payload.dailyRates,
+        newRoomTotal: payload.newRoomTotal,
+        autoRefundOverpaid: payload.autoRefundOverpaid,
+        overpaidRefundAmount: payload.overpaidRefundAmount,
+        refundMethod: payload.refundMethod,
         isAdmin,
         accountingLockDate: hotelConfig.accountingLockDate,
-        reason: stayReason.trim() || undefined,
+        reason: payload.reason,
         actor,
       });
       notify(
-        `Đã cập nhật lịch lưu trú P.${stayModalTarget.roomNumber} (${formatShortDate(
-          stayCheckIn
-        )} → ${formatShortDate(stayCheckOut)})`
+        `Đã cập nhật lịch & giá P.${payload.booking.roomNumber} (${formatShortDate(
+          payload.checkIn
+        )} → ${formatShortDate(payload.checkOut)} · ${formatCurrency(
+          payload.newRoomTotal
+        )}${
+          payload.autoRefundOverpaid && payload.overpaidRefundAmount > 0
+            ? ` · Đã hoàn thừa ${formatCurrency(payload.overpaidRefundAmount)}`
+            : ''
+        })`
       );
       setStayModalTarget(null);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Lỗi cập nhật ngày lưu trú', 'error');
+      notify(
+        err instanceof Error ? err.message : 'Lỗi cập nhật ngày & giá lưu trú',
+        'error'
+      );
     } finally {
       setBusy(false);
     }
@@ -2803,19 +2721,49 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                   Nhật ký thao tác &amp; Mốc lưu trú
                 </div>
                 <div className="divide-y divide-[#F1EFEA] text-[12px]">
-                  {scopeAuditLogs.map((log) => (
-                    <div key={log.id} className="px-4 py-2.5 space-y-0.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-[#1C1B18]">{log.targetLabel}</span>
-                        <span className="text-[11px] font-mono-num text-[#8A847C] shrink-0">
-                          {formatDateTimeVN(log.timestamp)}
-                        </span>
+                  {scopeAuditLogs.map((log) => {
+                    const prev = (log.previousState || {}) as Record<string, unknown>;
+                    const next = (log.newState || {}) as Record<string, unknown>;
+                    const isStayUpdate = log.actionType === 'update_stay_schedule';
+                    return (
+                      <div key={log.id} className="px-4 py-2.5 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-[#1C1B18]">{log.targetLabel}</span>
+                          <span className="text-[11px] font-mono-num text-[#8A847C] shrink-0">
+                            {formatDateTimeVN(log.timestamp)}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[#57534E]">
+                          {log.reason || log.actionType} • <strong>{log.performedByName}</strong>
+                        </div>
+                        {isStayUpdate && Boolean(prev.checkIn || next.checkIn) && (
+                          <div
+                            data-testid="history-stay-update-diff"
+                            className="p-2 rounded-xl bg-[#FAF9F6] border border-[#E7E3DA] text-[11px] font-mono-num text-[#57534E] space-y-0.5"
+                          >
+                            <div>
+                              Ngày: <strong>{String(prev.checkIn || '')} → {String(prev.checkOut || '')}</strong> ({String(prev.nights ?? '')} đêm) ⇒{' '}
+                              <strong className="text-[#0F5132]">{String(next.checkIn || '')} → {String(next.checkOut || '')}</strong> ({String(next.nights ?? '')} đêm)
+                            </div>
+                            {Boolean(next.pricingModeLabel) && (
+                              <div>
+                                Chế độ tính giá: <strong className="text-[#1C1B18]">{String(next.pricingModeLabel)}</strong>
+                              </div>
+                            )}
+                            <div>
+                              Tiền phòng: <strong>{formatCurrency(Number(prev.grossRoomTotal) || 0)}</strong> ⇒{' '}
+                              <strong className="text-[#0F5132]">{formatCurrency(Number(next.grossRoomTotal) || 0)}</strong>
+                              {Number(next.refundedOverpaidAmount) > 0 && (
+                                <span className="text-[#B91C1C] font-semibold">
+                                  {' '}• Đã hoàn tiền thừa: {formatCurrency(Number(next.refundedOverpaidAmount))}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
-                      <div className="text-[11px] text-[#57534E]">
-                        {log.reason || log.actionType} • <strong>{log.performedByName}</strong>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
 
                   {/* Baseline booking milestones always shown */}
                   {groupSiblings.map((rb) => (
@@ -3087,164 +3035,18 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
         </div>
       </AppModal>
 
-      {/* Modal 2: Stay Date & Time / Extension Editor Modal (Requirement 2) */}
-      <AppModal
-        open={Boolean(stayModalTarget)}
-        title={
-          stayModalTarget
-            ? `Chỉnh sửa Ngày & Giờ lưu trú — P.${stayModalTarget.roomNumber}`
-            : 'Chỉnh sửa Ngày & Giờ lưu trú'
-        }
-        description={
-          stayModalTarget
-            ? `Đơn ${stayModalTarget.bookingCode} · Khách: ${stayModalTarget.primaryGuestName}`
-            : undefined
-        }
-        onClose={() => setStayModalTarget(null)}
-        onSubmit={handleSaveStayScheduleModal}
-        submitLabel="Lưu lịch & Cập nhật giá"
+      {/* Modal 2: Stay Date, Time & 4-Mode Pricing Editor Modal (EditBookingDatesModal) */}
+      <EditBookingDatesModal
+        booking={stayModalTarget}
+        allBookings={bookings}
+        roomTypes={roomTypes}
+        maintenances={maintenances}
+        bookingTransactions={scopeTransactions}
+        hotelConfig={hotelConfig}
         saving={busy}
-        submitDisabled={Boolean(stayConflictInfo)}
-        testId="stay-datetime-form-modal"
-      >
-        {stayModalTarget && (
-          <div className="space-y-3.5">
-            {stayModalTarget.bookingMode !== 'hourly' && (
-              <div className="space-y-1.5">
-                <span className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
-                  Gia hạn nhanh 1 chạm
-                </span>
-                <div className="grid grid-cols-4 gap-2">
-                  {([1, 2, 7, 30] as const).map((n) => (
-                    <button
-                      key={n}
-                      type="button"
-                      data-testid={`quick-extend-${n}`}
-                      onClick={() => handleQuickExtendStay(n)}
-                      className="min-h-[38px] px-2 rounded-xl border border-[#0F5132]/30 bg-[#E8F3EC] hover:bg-[#0F5132] hover:text-white text-[#0F5132] font-mono-num text-[12px] font-semibold transition-colors"
-                    >
-                      +{n} đêm
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[12px] font-medium text-[#57534E] mb-1">
-                  Ngày nhận phòng (Check-in)
-                </label>
-                <div data-testid="stay-modal-checkin-date">
-                  <DateInputVN
-                    value={stayCheckIn}
-                    onChange={(v) => {
-                      setStayCheckIn(v);
-                      if (stayModalTarget.bookingMode !== 'hourly' && v >= stayCheckOut) {
-                        setStayCheckOut(addDays(v, 1));
-                      }
-                    }}
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-[12px] font-medium text-[#57534E] mb-1">
-                  Giờ nhận phòng
-                </label>
-                <input
-                  type="time"
-                  data-testid="stay-modal-checkin-time"
-                  value={stayCheckInTime}
-                  onChange={(e) => setStayCheckInTime(e.target.value)}
-                  className={`${APP_INPUT_CLASS} font-mono-num`}
-                />
-              </div>
-            </div>
-
-            {stayModalTarget.bookingMode === 'hourly' ? (
-              <div>
-                <label className="block text-[12px] font-medium text-[#57534E] mb-1">
-                  Số giờ lưu trú
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={12}
-                  value={stayHourlyHours}
-                  onChange={(e) => setStayHourlyHours(Math.max(1, Number(e.target.value) || 1))}
-                  className={`${APP_INPUT_CLASS} font-mono-num`}
-                />
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[12px] font-medium text-[#57534E] mb-1">
-                    Ngày trả phòng (Check-out)
-                  </label>
-                  <div data-testid="stay-modal-checkout-date">
-                    <DateInputVN
-                      value={stayCheckOut}
-                      min={addDays(stayCheckIn, 1)}
-                      onChange={setStayCheckOut}
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-[12px] font-medium text-[#57534E] mb-1">
-                    Giờ trả phòng
-                  </label>
-                  <input
-                    type="time"
-                    data-testid="stay-modal-checkout-time"
-                    value={stayCheckOutTime}
-                    onChange={(e) => setStayCheckOutTime(e.target.value)}
-                    className={`${APP_INPUT_CLASS} font-mono-num`}
-                  />
-                </div>
-              </div>
-            )}
-
-            {stayConflictInfo ? (
-              <div
-                data-testid="stay-conflict-alert"
-                className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C] text-[12px] font-medium leading-relaxed"
-              >
-                {stayConflictInfo}
-              </div>
-            ) : (
-              <div
-                data-testid="stay-preview-summary"
-                className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E7E3DA] flex items-center justify-between text-[12px]"
-              >
-                <span className="text-[#57534E]">
-                  Thời gian mới:{' '}
-                  <strong className="font-mono-num text-[#1C1B18]">
-                    {stayModalTarget.bookingMode === 'hourly'
-                      ? `${stayHourlyHours} giờ`
-                      : `${stayPreviewMetrics.nights} đêm`}
-                  </strong>
-                </span>
-                <span className="font-mono-num font-bold text-[#0F5132]">
-                  Tiền phòng: {formatCurrency(stayPreviewMetrics.total)}
-                </span>
-              </div>
-            )}
-
-            <div>
-              <label className="block text-[12px] font-medium text-[#57534E] mb-1">
-                Ghi chú điều chỉnh / gia hạn (tùy chọn)
-              </label>
-              <input
-                type="text"
-                value={stayReason}
-                onChange={(e) => setStayReason(e.target.value)}
-                placeholder="VD: Khách gia hạn ở thêm 1 đêm..."
-                className={APP_INPUT_CLASS}
-              />
-            </div>
-          </div>
-        )}
-      </AppModal>
+        onClose={() => setStayModalTarget(null)}
+        onSave={handleSaveStayScheduleModal}
+      />
 
       {/* Modal 3: Room, RoomType & Guest Counts Edit Modal (Requirement 4.2) */}
       <AppModal

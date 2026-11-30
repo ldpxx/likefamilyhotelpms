@@ -387,6 +387,9 @@ export interface Booking {
   discountAmount?: number;
   /** Direct room total (for OTA, receptionist enters the actual net received amount directly) */
   grossRoomTotal: number;
+  roomTotal?: number;
+  totalAmount?: number;
+  paymentStatus?: 'unpaid' | 'partial' | 'paid' | 'overpaid';
   otaCommissionAmount: number;
   netRoomTotal: number;
   serviceTotal: number;

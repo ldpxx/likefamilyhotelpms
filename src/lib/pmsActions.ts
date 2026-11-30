@@ -1380,7 +1380,18 @@ export async function updateBookingStaySchedule(params: {
   checkInTime: string;
   checkOutTime: string;
   hourlyHours?: number;
-  defaultNightRate: number;
+  defaultNightRate?: number;
+  pricingMode?:
+    | 'auto_per_night'
+    | 'keep_total_prorate'
+    | 'custom_total_prorate'
+    | 'custom_per_night';
+  pricingModeLabel?: string;
+  dailyRates?: DailyRate[];
+  newRoomTotal?: number;
+  autoRefundOverpaid?: boolean;
+  overpaidRefundAmount?: number;
+  refundMethod?: PaymentMethod;
   isAdmin?: boolean;
   accountingLockDate?: string | null;
   reason?: string;
@@ -1393,6 +1404,8 @@ export async function updateBookingStaySchedule(params: {
     checkInTime,
     checkOutTime,
     defaultNightRate,
+    pricingMode = 'auto_per_night',
+    pricingModeLabel,
     isAdmin,
     accountingLockDate,
     actor,
@@ -1407,6 +1420,7 @@ export async function updateBookingStaySchedule(params: {
   }
 
   const now = new Date().toISOString();
+  const today = todayISO();
   const nextHourlyHours = isHourly
     ? Math.max(1, Math.round(params.hourlyHours ?? booking.hourlyHours ?? 2))
     : undefined;
@@ -1417,14 +1431,73 @@ export async function updateBookingStaySchedule(params: {
     defaultNightRate ||
     400000;
 
-  const nextDailyRates = isHourly
-    ? [{ date: checkIn, rate: booking.grossRoomTotal }]
-    : buildDailyRates(checkIn, checkOut, fallbackRate, booking.dailyRates);
+  const resolvedDailyRates =
+    params.dailyRates && params.dailyRates.length > 0
+      ? params.dailyRates.map((d) => ({
+          date: d.date,
+          rate: Math.max(0, Math.round(Number(d.rate) || 0)),
+        }))
+      : isHourly
+        ? [{ date: checkIn, rate: booking.grossRoomTotal }]
+        : buildDailyRates(checkIn, checkOut, fallbackRate, booking.dailyRates);
 
-  const discount = Math.max(0, Math.round(booking.discountAmount || 0));
-  const grossRoomTotal = isHourly
-    ? booking.grossRoomTotal
-    : Math.max(0, sumDailyRates(nextDailyRates) - discount);
+  const nextDiscount =
+    pricingMode === 'auto_per_night'
+      ? Math.max(0, Math.round(booking.discountAmount || 0))
+      : 0;
+
+  const grossRoomTotal =
+    params.newRoomTotal !== undefined
+      ? Math.max(0, Math.round(params.newRoomTotal))
+      : isHourly
+        ? booking.grossRoomTotal
+        : Math.max(0, sumDailyRates(resolvedDailyRates) - nextDiscount);
+
+  const serviceAndSurcharge =
+    Math.max(0, Math.round(booking.serviceTotal || 0)) +
+    Math.max(0, Math.round(booking.hourlySurcharge || 0)) +
+    Math.max(0, Math.round(booking.transferredBalance || 0)) -
+    Math.max(0, Math.round(booking.balanceTransferredOut || 0));
+
+  const totalAmount = Math.max(0, grossRoomTotal + serviceAndSurcharge);
+
+  const currentPaid = Math.max(
+    0,
+    Math.round(
+      booking.paidAmount ??
+        (booking.depositPaid || 0) + (booking.guestPaid || 0)
+    )
+  );
+
+  const refundAmt =
+    params.autoRefundOverpaid && (params.overpaidRefundAmount || 0) > 0
+      ? Math.min(currentPaid, Math.round(params.overpaidRefundAmount || 0))
+      : 0;
+
+  const finalPaid = Math.max(0, currentPaid - refundAmt);
+  const isOtaCollect =
+    booking.source === 'ota' &&
+    (booking.paymentMethod === 'ota_debt' ||
+      booking.otaSettlementStatus === 'unsettled' ||
+      booking.otaSettlementStatus === 'pending_ota' ||
+      booking.otaSettlementStatus === 'settled');
+
+  const excessDeskPaidTowardRoom = Math.max(
+    0,
+    finalPaid - Math.max(0, serviceAndSurcharge)
+  );
+  const otaReceivableAmount = isOtaCollect
+    ? Math.max(0, grossRoomTotal - excessDeskPaidTowardRoom)
+    : 0;
+  const balanceDue = Math.max(
+    0,
+    totalAmount - otaReceivableAmount - finalPaid
+  );
+  const paymentStatus: Booking['paymentStatus'] =
+    balanceDue <= 0 ? 'paid' : finalPaid > 0 ? 'partial' : 'unpaid';
+
+  const nextDepositPaid = booking.status === 'reserved' ? finalPaid : 0;
+  const nextGuestPaid = booking.status === 'reserved' ? 0 : finalPaid;
 
   const prevState = {
     checkIn: booking.checkIn,
@@ -1434,7 +1507,35 @@ export async function updateBookingStaySchedule(params: {
     nights: booking.nights,
     hourlyHours: booking.hourlyHours || null,
     grossRoomTotal: booking.grossRoomTotal,
+    dailyRates: (booking.dailyRates || []).map((r) => `${r.date}:${r.rate}`),
   };
+
+  const bookingUpdates = {
+    checkIn,
+    checkOut: isHourly ? checkIn : checkOut,
+    checkInTime,
+    checkOutTime,
+    nights: isHourly ? 0 : resolvedDailyRates.length,
+    hourlyHours: isHourly ? nextHourlyHours : null,
+    dailyRates: resolvedDailyRates,
+    discountAmount: nextDiscount,
+    grossRoomTotal,
+    roomTotal: grossRoomTotal,
+    otaCommissionAmount: 0,
+    netRoomTotal: grossRoomTotal,
+    totalAmount,
+    depositPaid: nextDepositPaid,
+    guestPaid: nextGuestPaid,
+    paidAmount: finalPaid,
+    otaReceivableAmount,
+    balanceDue,
+    paymentStatus,
+    earlyCheckoutRefundPending: false,
+    updatedAt: now,
+  };
+
+  const refundMethod: PaymentMethod =
+    params.refundMethod === 'bank_transfer' ? 'bank_transfer' : 'cash';
 
   if (booking.status === 'reserved' || booking.status === 'in_house') {
     const oldIv = buildBookingOccupancyInterval(
@@ -1444,7 +1545,11 @@ export async function updateBookingStaySchedule(params: {
       DEFAULT_CLEANING_BUFFER_MINUTES,
       now
     );
-    const oldDates = getAffectedOccupancyDates(oldIv.startAt, oldIv.endAt, oldIv.bufferMinutes);
+    const oldDates = getAffectedOccupancyDates(
+      oldIv.startAt,
+      oldIv.endAt,
+      oldIv.bufferMinutes
+    );
     const newIv = buildBookingOccupancyInterval(
       {
         ...booking,
@@ -1463,37 +1568,70 @@ export async function updateBookingStaySchedule(params: {
     await runTransaction(db, async (tx) => {
       const occPlan = await prepareOccupancyPlanInTransaction(tx, db, {
         release: [{ roomId: booking.roomId, id: booking.id, dates: oldDates }],
-        reserve: [{ roomId: booking.roomId, roomNumber: booking.roomNumber, interval: newIv }],
+        reserve: [
+          {
+            roomId: booking.roomId,
+            roomNumber: booking.roomNumber,
+            interval: newIv,
+          },
+        ],
       });
       applyOccupancyPlanInTransaction(tx, db, occPlan);
-      tx.update(doc(db, 'bookings', booking.id), {
-        checkIn,
-        checkOut: isHourly ? checkIn : checkOut,
-        checkInTime,
-        checkOutTime,
-        nights: isHourly ? 0 : nextDailyRates.length,
-        hourlyHours: isHourly ? nextHourlyHours : null,
-        dailyRates: nextDailyRates,
-        grossRoomTotal,
-        otaCommissionAmount: 0,
-        netRoomTotal: grossRoomTotal,
-        updatedAt: now,
-      });
+      tx.update(doc(db, 'bookings', booking.id), bookingUpdates);
+
+      if (refundAmt > 0) {
+        const refundTxId = generateId('tx');
+        const refundTx: Transaction = stripUndefined({
+          id: refundTxId,
+          bookingId: booking.id,
+          bookingCode: booking.bookingCode,
+          roomNumber: booking.roomNumber,
+          groupId: booking.groupId || null,
+          type: 'refund',
+          direction: 'out',
+          category: 'Hoàn tiền thừa do trả phòng sớm / giảm ngày lưu trú',
+          amount: refundAmt,
+          method: refundMethod,
+          date: today,
+          status: 'active',
+          createdAt: now,
+          createdByUid: actor.uid,
+          createdByName: actor.name,
+          note:
+            params.reason ||
+            `Hoàn tiền thừa P.${booking.roomNumber} (${booking.checkIn}→${booking.checkOut} đổi thành ${checkIn}→${checkOut})`,
+        });
+        tx.set(doc(db, 'transactions', refundTxId), refundTx);
+      }
     });
   } else {
-    await updateDoc(doc(db, 'bookings', booking.id), {
-      checkIn,
-      checkOut: isHourly ? checkIn : checkOut,
-      checkInTime,
-      checkOutTime,
-      nights: isHourly ? 0 : nextDailyRates.length,
-      hourlyHours: isHourly ? nextHourlyHours : null,
-      dailyRates: nextDailyRates,
-      grossRoomTotal,
-      otaCommissionAmount: 0,
-      netRoomTotal: grossRoomTotal,
-      updatedAt: now,
-    });
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'bookings', booking.id), bookingUpdates);
+    if (refundAmt > 0) {
+      const refundTxId = generateId('tx');
+      const refundTx: Transaction = stripUndefined({
+        id: refundTxId,
+        bookingId: booking.id,
+        bookingCode: booking.bookingCode,
+        roomNumber: booking.roomNumber,
+        groupId: booking.groupId || null,
+        type: 'refund',
+        direction: 'out',
+        category: 'Hoàn tiền thừa do trả phòng sớm / giảm ngày lưu trú',
+        amount: refundAmt,
+        method: refundMethod,
+        date: today,
+        status: 'active',
+        createdAt: now,
+        createdByUid: actor.uid,
+        createdByName: actor.name,
+        note:
+          params.reason ||
+          `Hoàn tiền thừa P.${booking.roomNumber} (${booking.checkIn}→${booking.checkOut} đổi thành ${checkIn}→${checkOut})`,
+      });
+      batch.set(doc(db, 'transactions', refundTxId), refundTx);
+    }
+    await batch.commit();
   }
 
   await writeAuditLog({
@@ -1506,10 +1644,21 @@ export async function updateBookingStaySchedule(params: {
       checkOut: isHourly ? checkIn : checkOut,
       checkInTime,
       checkOutTime,
-      nights: isHourly ? 0 : nextDailyRates.length,
+      nights: isHourly ? 0 : resolvedDailyRates.length,
+      pricingMode,
+      pricingModeLabel: pricingModeLabel || pricingMode,
       grossRoomTotal,
+      totalAmount,
+      paidAmount: finalPaid,
+      balanceDue,
+      refundedOverpaidAmount: refundAmt,
+      dailyRates: resolvedDailyRates.map((r) => `${r.date}:${r.rate}`),
     },
-    reason: params.reason || 'Điều chỉnh ngày/giờ nhận trả phòng & gia hạn lưu trú',
+    reason:
+      params.reason ||
+      `Điều chỉnh ngày/giờ (${booking.checkIn}→${booking.checkOut} sang ${checkIn}→${checkOut}) · ${
+        pricingModeLabel || pricingMode
+      }`,
     actor,
   });
 }

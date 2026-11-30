@@ -7,6 +7,21 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.2] - 30/11/2026 (Nâng cấp 4 Chế độ Giá Phòng Hai Chiều & Đối chiếu Hoàn tiền thừa trong `EditBookingDatesModal.tsx`)
+
+### Added
+- `src/components/EditBookingDatesModal.tsx`: tích hợp 4 chế độ xử lý giá phòng hai chiều linh hoạt cho cả tăng ngày (gia hạn), giảm ngày (trả sớm) và dời ngày:
+  1. `auto_per_night`: Tự động cộng / trừ theo đơn giá đêm.
+  2. `keep_total_prorate`: Giữ nguyên Tổng tiền phòng cũ & phân bổ đều lại cho số đêm mới (dồn phần dư lẻ vào đêm cuối, lệch P&L = `0đ`).
+  3. `custom_total_prorate`: Nhập Tổng tiền phòng thỏa thuận mới (`CurrencyInput`) & phân bổ đều kèm dòng xem trước đơn giá bình quân/đêm.
+  4. `custom_per_night`: Chỉnh sửa chi tiết đơn giá từng đêm kèm nút *"Áp dụng 1 giá chung cho tất cả các đêm"*.
+- Khung **Đối chiếu tài chính & Xử lý chênh lệch thời gian thực** (`stay-financial-reconciliation`): tự động tính `Còn thiếu cần thu thêm` hoặc cảnh báo `Khách thanh toán dư (Cần hoàn tiền thừa)` kèm tùy chọn tự động tạo phiếu chi `refund` vào `transactions` sau khi lưu.
+- Hiển thị chi tiết biến động lịch & giá (`Ngày cũ → Ngày mới`, `Chế độ tính giá`, `Tiền phòng cũ → mới`, `Số tiền hoàn thừa`) trong Tab **`Lịch sử`** (`BookingDetailModal.tsx`).
+- `scripts/qa_edit_dates_pricing_v222.mjs`: kiểm thử Playwright E2E trên Desktop `1440×900` & Mobile `390×844`.
+
+### Fixed
+- Đồng bộ nguyên tử `room_occupancy` khi khách trả phòng sớm (giảm ngày), giải phóng ngay lập tức các ngày đã cắt (`0` ngày dư trên Sơ đồ phòng & Lịch Calendar) và đồng bộ trạng thái History API khi đóng `AppModal` sau khi lưu.
+
 ## [2.2.2] - 30/11/2026 (Sửa lỗi Thanh toán & Công nợ OTA, Gia hạn lưu trú 1 chạm & Check-in từng phòng Đơn đoàn)
 
 ### Added
