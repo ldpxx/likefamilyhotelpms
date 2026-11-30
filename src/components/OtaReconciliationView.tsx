@@ -4,7 +4,13 @@ import { AlertTriangle, Check, CheckCircle2, Landmark, PlusCircle } from 'lucide
 import { db } from '../lib/firebase';
 import { usePms } from '../context/PmsContext';
 import type { Booking, OtaAdjustment } from '../types/pms';
-import { formatCurrency, formatDateVN, getOtaCancelStatusLabel, todayISO } from '../lib/utils';
+import {
+  formatCurrency,
+  formatDateVN,
+  getBookingFinancialSummary,
+  getOtaCancelStatusLabel,
+  todayISO,
+} from '../lib/utils';
 import { createOtaPayoutBatch, writeAuditLog } from '../lib/pmsActions';
 import { updateOtaCancelWorkflow } from '../lib/cancellationActions';
 import { createOtaPostReconciledAdjustment } from '../lib/postStayActions';
@@ -219,7 +225,7 @@ export const OtaReconciliationView: React.FC<OtaReconciliationViewProps> = ({
       const ch = b.otaChannel || b.sourceLabel || 'Công nợ OTA';
       const cur = map.get(ch) || { count: 0, total: 0 };
       cur.count++;
-      cur.total += b.grossRoomTotal || 0;
+      cur.total += getBookingFinancialSummary(b).otaPendingDebt || b.grossRoomTotal || 0;
       map.set(ch, cur);
     }
     return Array.from(map.entries());
@@ -233,7 +239,10 @@ export const OtaReconciliationView: React.FC<OtaReconciliationViewProps> = ({
   const unsettledPag = usePagination(unsettledBookings, channelFilter, 20);
   const otaAdjPag = usePagination(otaAdjustments, 'ota_adj', 20);
   const otaBatchesPag = usePagination(otaBatches, 'ota_batches', 20);
-  const selectedExpectedTotal = selectedBookings.reduce((s, b) => s + (b.grossRoomTotal || 0), 0);
+  const selectedExpectedTotal = selectedBookings.reduce(
+    (s, b) => s + (getBookingFinancialSummary(b).otaPendingDebt || b.grossRoomTotal || 0),
+    0
+  );
 
   // v2.2.1 #11b: Auto-suggest matching pending ota_adjustments for the selected OTA channel(s)
   const matchingPendingAdjustments = useMemo(() => {

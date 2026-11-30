@@ -23,6 +23,7 @@ import type { Booking } from '../types/pms';
 import {
   formatCurrency,
   formatShortDate,
+  getBookingFinancialSummary,
   getBookingGuestBalance,
   getSourceLabel,
   getStatusLabel,
@@ -139,11 +140,15 @@ export const BookingQuickPreviewSheet: React.FC<BookingQuickPreviewSheetProps> =
   const metricsScope = nonCancelled.length > 0 ? nonCancelled : groupSiblings;
 
   const totalAmount = metricsScope.reduce(
-    (s, b) => s + (b.grossRoomTotal || 0) + (b.serviceTotal || 0) + (b.hourlySurcharge || 0),
+    (s, b) => s + getBookingFinancialSummary(b).totalBill,
     0
   );
   const totalPaid = metricsScope.reduce(
-    (s, b) => s + (b.depositPaid || 0) + (b.guestPaid || 0),
+    (s, b) => s + getBookingFinancialSummary(b).guestPaidAtHotel,
+    0
+  );
+  const totalOtaPending = metricsScope.reduce(
+    (s, b) => s + getBookingFinancialSummary(b).otaPendingDebt,
     0
   );
   const totalBalance = Math.max(
@@ -441,13 +446,22 @@ export const BookingQuickPreviewSheet: React.FC<BookingQuickPreviewSheetProps> =
               </div>
             </div>
             <div className="p-2.5 text-center">
-              <div className="text-[10px] text-[#8A847C] font-medium">Đã thanh toán</div>
+              <div className="text-[10px] text-[#8A847C] font-medium">
+                {totalOtaPending > 0 ? 'Khách trả tại KS' : 'Đã thanh toán'}
+              </div>
               <div className="font-mono-num text-[13px] font-semibold text-[#0F5132] mt-0.5">
                 {formatCurrency(totalPaid)}
               </div>
+              {totalOtaPending > 0 && (
+                <div className="text-[10px] font-mono-num text-[#C2410C] mt-0.5">
+                  OTA chờ thu: {formatCurrency(totalOtaPending)}
+                </div>
+              )}
             </div>
             <div className="p-2.5 text-center bg-[#FAF9F6]">
-              <div className="text-[10px] text-[#8A847C] font-medium">Còn lại</div>
+              <div className="text-[10px] text-[#8A847C] font-medium">
+                {totalOtaPending > 0 ? 'Khách thiếu tại KS' : 'Còn lại'}
+              </div>
               <div
                 className={`font-mono-num text-[13px] font-bold mt-0.5 ${
                   totalBalance > 0 ? 'text-[#B45309]' : 'text-[#0F5132]'

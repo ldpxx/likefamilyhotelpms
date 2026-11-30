@@ -742,6 +742,38 @@ for (const p of rawPayments) {
   }
 }
 
+// Re-sync each booking's guestPaid, paidAmount, otaReceivableAmount, balanceDue from actual non-debt inflows
+const txDeskPaidByBookingId = new Map();
+for (const tx of pmsTransactions) {
+  if (tx.status !== 'active' || !tx.bookingId || tx.method === 'ota_debt') continue;
+  const cur = txDeskPaidByBookingId.get(tx.bookingId) || 0;
+  if (tx.direction === 'in') txDeskPaidByBookingId.set(tx.bookingId, cur + (tx.amount || 0));
+  else if (tx.direction === 'out') txDeskPaidByBookingId.set(tx.bookingId, cur - (tx.amount || 0));
+}
+for (const b of pmsBookings) {
+  if (b.status === 'cancelled') continue;
+  const actualDeskPaid = Math.max(0, txDeskPaidByBookingId.get(b.id) ?? ((b.depositPaid || 0) + (b.guestPaid || 0)));
+  if (b.status === 'reserved') {
+    b.depositPaid = actualDeskPaid;
+    b.guestPaid = 0;
+  } else {
+    b.depositPaid = 0;
+    b.guestPaid = actualDeskPaid;
+  }
+  b.paidAmount = actualDeskPaid;
+  const totalBill = (b.grossRoomTotal || 0) + (b.serviceTotal || 0) + (b.hourlySurcharge || 0);
+  const isOtaCollect = b.source === 'ota' && (b.paymentMethod === 'ota_debt' || b.otaSettlementStatus === 'unsettled' || b.otaSettlementStatus === 'pending_ota' || b.otaSettlementStatus === 'settled');
+  if (isOtaCollect) {
+    const deskCharges = Math.max(0, (b.serviceTotal || 0) + (b.hourlySurcharge || 0));
+    const excessTowardRoom = Math.max(0, actualDeskPaid - deskCharges);
+    b.otaReceivableAmount = Math.max(0, (b.grossRoomTotal || 0) - excessTowardRoom);
+    b.balanceDue = Math.max(0, totalBill - b.otaReceivableAmount - actualDeskPaid);
+  } else {
+    b.otaReceivableAmount = 0;
+    b.balanceDue = Math.max(0, totalBill - actualDeskPaid);
+  }
+}
+
 // 14 Operating Expenses (export-13-transactions.xlsx)
 for (const e of rawExpenses) {
   const amt = num(e['Số tiền']);

@@ -7,6 +7,18 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.2] - 30/11/2026 (Sửa lỗi Thanh toán & Công nợ OTA, Gia hạn lưu trú 1 chạm & Check-in từng phòng Đơn đoàn)
+
+### Added
+- **Tách bạch 4 chỉ số tài chính cho đơn OTA trên Tab `Thanh toán` (`BookingDetailModal.tsx`):** `Tổng hóa đơn` | `Khách đã trả tại KS` | `Công nợ OTA chờ thu` (kèm trạng thái *Chưa đối soát OTA* / *Đã về TK*, nút *Xác nhận tiền OTA về TK* và *Mở Đối soát OTA >*) | `Khách còn thiếu tại KS` (*Khách hết nợ tại quầy*).
+- **Hộp thoại Chỉnh sửa Ngày & Giờ lưu trú / Gia hạn (`StayDateTimeFormModal`):** mở trực tiếp từ khung mốc thời gian `Nhận phòng ── [Số đêm] ── Trả phòng` hoặc nút `Gia hạn` / `Sửa ngày / Gia hạn`, hỗ trợ 4 nút gia hạn nhanh (`+1 đêm`, `+2 đêm`, `+7 đêm`, `+30 đêm`), kiểm tra xung đột lịch phòng thời gian thực (`stay-conflict-alert`) và cập nhật nguyên tử `bookings` + `room_occupancy`.
+- **Check-in độc lập từng phòng trong Đơn đoàn (`booking_groups`):** bổ sung nút `Nhận phòng` 1 chạm ngay trên từng thẻ phòng `Đặt trước` trong khối `PHÒNG · N`, cho phép nhận phòng lẻ từng phòng mà không ảnh hưởng các phòng còn lại trong đoàn.
+- **Bộ Modal Form chỉnh sửa toàn diện thông tin đơn (`AppModal`):** `GeneralBookingEditModal` (tên khách, SĐT, email, nguồn/OTA, mã OTA, tag, ghi chú), `RoomAndGuestsEditModal` (đổi phòng, đổi loại phòng, số lượng Người lớn / Trẻ em / Trẻ sơ sinh), `ServiceItemEditModal` (sửa dịch vụ đã thêm) và giảm giá phòng (`discountAmount`), ghi nhận đầy đủ vào `audit_logs`.
+- `scripts/qa_booking_payment_extend_v222.mjs`: bộ kiểm thử Playwright E2E trên Desktop `1440×900` & Mobile `390×844`.
+
+### Fixed
+- **Sửa triệt để lỗi `Đã thanh toán` hiển thị `0đ` và `Còn thiếu` báo sai trên đơn OTA có thu phụ phí tại quầy / sau khi `Đổi PTTT` (như đơn `LIK00842` P.502):** hàm `computeNetGuestPaidFromTransactions()` và `getBookingFinancialSummary()` trong `src/lib/utils.ts` tự động triệt tiêu cặp bút toán `reclassification_in` (`+20.000đ`) / `reclassification_out` (`-20.000đ`), bảo toàn thực thu `20.000đ` tại quầy và tự động đồng bộ/chữa lành các trường `guestPaid`, `paidAmount`, `otaReceivableAmount`, `balanceDue` trên Firestore (`PmsContext.tsx` & `scripts/migrate_gohost_2026.mjs`).
+
 ## [2.2.2] - 28/11/2026 (Cổng chờ đồng bộ dữ liệu mạng yếu & Gỡ bỏ nút Tạo dữ liệu mẫu)
 
 ### Added

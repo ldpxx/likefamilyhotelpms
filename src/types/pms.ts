@@ -363,6 +363,9 @@ export interface Booking {
   primaryGuestIdNumber: string;
   occupants: Occupant[];
   occupantCount: number;
+  adultsCount?: number;
+  childrenCount?: number;
+  infantsCount?: number;
   hasForeigner: boolean;
   hasPendingAsm: boolean;
   hasStayPermitAlert: boolean;
@@ -372,6 +375,7 @@ export interface Booking {
   sourceLabel?: string;
   otaChannel?: string | null;
   otaBookingRef?: string | null;
+  tags?: string[];
   roomId: string;
   roomNumber: string;
   floor: string;
@@ -380,6 +384,7 @@ export interface Booking {
   selectedPriceTierId?: string | null;
   dailyRates: DailyRate[];
   nights: number;
+  discountAmount?: number;
   /** Direct room total (for OTA, receptionist enters the actual net received amount directly) */
   grossRoomTotal: number;
   otaCommissionAmount: number;
@@ -390,8 +395,14 @@ export interface Booking {
   hourlySurchargeNote?: string;
   depositPaid: number;
   guestPaid: number;
+  /** Synced total amount paid directly by guest at hotel desk (cash/bank/card, excl. OTA debt) */
+  paidAmount?: number;
+  /** Synced remaining balance due from guest at hotel desk */
+  balanceDue?: number;
+  /** Portion of booking total owed by OTA channel (for OTA-collect bookings) */
+  otaReceivableAmount?: number;
   paymentMethod?: PaymentMethod;
-  otaSettlementStatus: 'not_applicable' | 'unsettled' | 'settled';
+  otaSettlementStatus: 'not_applicable' | 'unsettled' | 'pending_ota' | 'settled';
   payoutBatchId?: string | null;
   status: BookingStatus;
   cancellationType?: CancellationType | null;

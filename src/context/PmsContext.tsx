@@ -17,6 +17,7 @@ import {
   query,
   setDoc,
   updateDoc,
+  writeBatch,
 } from 'firebase/firestore';
 import { auth, db, usernameToInternalEmail } from '../lib/firebase';
 import {
@@ -24,7 +25,7 @@ import {
   DEFAULT_HOTEL_CONFIG,
   DEFAULT_SERVICE_CATALOG,
 } from '../lib/seedData';
-import { getDefaultPermissionsForRole } from '../lib/utils';
+import { getBookingFinancialSummary, getDefaultPermissionsForRole } from '../lib/utils';
 import type {
   AuditLog,
   Booking,
@@ -167,6 +168,7 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [hydrationAttempt, setHydrationAttempt] = useState(0);
   const configMigrationCheckedRef = React.useRef(false);
   const customerGroupsSeededRef = React.useRef(false);
+  const paymentSyncCheckedRef = React.useRef(false);
 
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
   const [undoBanner, setUndoBanner] = useState<UndoBannerState | null>(null);
@@ -834,6 +836,91 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     notify('Chức năng tạo dữ liệu mẫu đã được khóa vĩnh viễn trên hệ thống vận hành chính thức.', 'warning');
   }, [notify]);
 
+  // Real-time financial enrichment: synchronize every booking's paidAmount, guestPaid, depositPaid, otaReceivableAmount, and balanceDue with active transactions
+  const enrichedBookings = useMemo(() => {
+    const txsByBookingId = new Map<string, Transaction[]>();
+    for (const tx of transactions) {
+      if (!tx.bookingId) continue;
+      const arr = txsByBookingId.get(tx.bookingId);
+      if (arr) arr.push(tx);
+      else txsByBookingId.set(tx.bookingId, [tx]);
+    }
+    return bookings.map((b) => {
+      const bTxs = txsByBookingId.get(b.id) || [];
+      const fin = getBookingFinancialSummary(b, bTxs);
+      return {
+        ...b,
+        depositPaid: fin.depositPaid,
+        guestPaid: fin.guestPaid,
+        paidAmount: fin.guestPaidAtHotel,
+        balanceDue: fin.guestBalanceAtHotel,
+        otaReceivableAmount: fin.otaReceivableAmount,
+      };
+    });
+  }, [bookings, transactions]);
+
+  // One-time idempotent Firestore sync to heal any historical booking documents (e.g. LIK00842) whose stored guestPaid/paidAmount/balanceDue was out of sync with transactions
+  useEffect(() => {
+    if (!dataLoaded || !staffProfile || paymentSyncCheckedRef.current) return;
+    const txsByBookingId = new Map<string, Transaction[]>();
+    for (const tx of transactions) {
+      if (!tx.bookingId) continue;
+      const arr = txsByBookingId.get(tx.bookingId);
+      if (arr) arr.push(tx);
+      else txsByBookingId.set(tx.bookingId, [tx]);
+    }
+
+    const toFix: Array<{
+      id: string;
+      depositPaid: number;
+      guestPaid: number;
+      paidAmount: number;
+      balanceDue: number;
+      otaReceivableAmount: number;
+    }> = [];
+
+    for (const b of bookings) {
+      const bTxs = txsByBookingId.get(b.id) || [];
+      const fin = getBookingFinancialSummary(b, bTxs);
+      const needsUpdate =
+        (b.depositPaid || 0) !== fin.depositPaid ||
+        (b.guestPaid || 0) !== fin.guestPaid ||
+        b.paidAmount !== fin.guestPaidAtHotel ||
+        b.balanceDue !== fin.guestBalanceAtHotel ||
+        (fin.isOtaCollect && b.otaReceivableAmount !== fin.otaReceivableAmount);
+      if (needsUpdate) {
+        toFix.push({
+          id: b.id,
+          depositPaid: fin.depositPaid,
+          guestPaid: fin.guestPaid,
+          paidAmount: fin.guestPaidAtHotel,
+          balanceDue: fin.guestBalanceAtHotel,
+          otaReceivableAmount: fin.otaReceivableAmount,
+        });
+      }
+    }
+
+    paymentSyncCheckedRef.current = true;
+    if (toFix.length === 0) return;
+
+    (async () => {
+      for (let i = 0; i < toFix.length; i += 350) {
+        const chunk = toFix.slice(i, i + 350);
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          batch.update(doc(db, 'bookings', item.id), {
+            depositPaid: item.depositPaid,
+            guestPaid: item.guestPaid,
+            paidAmount: item.paidAmount,
+            balanceDue: item.balanceDue,
+            otaReceivableAmount: item.otaReceivableAmount,
+          });
+        }
+        await batch.commit().catch(() => {});
+      }
+    })();
+  }, [dataLoaded, staffProfile, bookings, transactions]);
+
   // v2.2.2 BUG-03: Idempotent auto-migration of `hotel_config/main.bookingSources` (Owner / SuperAdmin only, runs max once/session)
   useEffect(() => {
     if (!dataLoaded || !staffProfile || configMigrationCheckedRef.current) return;
@@ -864,7 +951,7 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     rooms,
     activeRooms,
     activeBookingSources,
-    bookings,
+    bookings: enrichedBookings,
     groups,
     guests,
     customerGroups,

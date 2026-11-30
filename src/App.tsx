@@ -783,6 +783,11 @@ export const App: React.FC = () => {
           preselectedTransferRoom={activeBookingModal.preselectedTransferRoom}
           onClose={() => setActiveBookingModal(null)}
           onOpenFormPreview={(booking, type) => setPrintFormModal({ booking, type })}
+          onJumpToOtaReconciliation={() => {
+            setActiveBookingModal(null);
+            setQuickPreviewBookingId(null);
+            setNav('ota');
+          }}
         />
       )}
 

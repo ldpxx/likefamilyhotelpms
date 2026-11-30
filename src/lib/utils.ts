@@ -227,21 +227,157 @@ export function getBookingTotalReceivable(b: Booking): number {
   return Math.round((b.grossRoomTotal || 0) + (b.serviceTotal || 0) + (b.hourlySurcharge || 0));
 }
 
-export function getBookingGuestBalance(b: Booking): number {
-  // Bug #9: Cancelled / No-Show bookings carry zero open guest receivable balance
-  if (b.status === 'cancelled' || b.status === 'no_show') return 0;
+export function isBookingOtaCollect(b: Booking): boolean {
+  if (b.source !== 'ota' && b.paymentMethod !== 'ota_debt' && !(b.otaReceivableAmount && b.otaReceivableAmount > 0)) {
+    return false;
+  }
+  return (
+    b.paymentMethod === 'ota_debt' ||
+    b.otaSettlementStatus === 'unsettled' ||
+    b.otaSettlementStatus === 'pending_ota' ||
+    b.otaSettlementStatus === 'settled' ||
+    Boolean(b.otaReceivableAmount && b.otaReceivableAmount > 0)
+  );
+}
 
+export function computeNetGuestPaidFromTransactions(txs: Transaction[]): {
+  hasPaymentTxs: boolean;
+  netPaid: number;
+  depositPaid: number;
+  guestPaid: number;
+} {
+  let hasPaymentTxs = false;
+  let depositIn = 0;
+  let guestIn = 0;
+  let totalOut = 0;
+
+  for (const tx of txs) {
+    if (!tx || tx.status === 'voided_by_undo') continue;
+    if (tx.type === 'ota_payout' || tx.type === 'expense') continue;
+    if (tx.method === 'ota_debt') continue;
+
+    hasPaymentTxs = true;
+    const amt = Math.max(0, Math.round(tx.amount || 0));
+    if (tx.direction === 'in') {
+      if (tx.type === 'deposit' || tx.type === 'deposit_transfer_in') {
+        depositIn += amt;
+      } else {
+        guestIn += amt;
+      }
+    } else if (tx.direction === 'out') {
+      totalOut += amt;
+    }
+  }
+
+  const netPaid = Math.max(0, depositIn + guestIn - totalOut);
+  const effectiveDeposit = Math.min(depositIn, netPaid);
+  const effectiveGuest = Math.max(0, netPaid - effectiveDeposit);
+
+  return {
+    hasPaymentTxs,
+    netPaid,
+    depositPaid: effectiveDeposit,
+    guestPaid: effectiveGuest,
+  };
+}
+
+export interface BookingFinancialSummary {
+  totalBill: number;
+  isOtaCollect: boolean;
+  isOtaSettled: boolean;
+  otaReceivableAmount: number;
+  otaPendingDebt: number;
+  guestPaidAtHotel: number;
+  guestBalanceAtHotel: number;
+  depositPaid: number;
+  guestPaid: number;
+}
+
+export function getBookingFinancialSummary(
+  b: Booking,
+  bookingTransactions?: Transaction[]
+): BookingFinancialSummary {
   const carriedIn = Math.max(0, Math.round(b.transferredBalance || 0));
   const carriedOut = Math.max(0, Math.round(b.balanceTransferredOut || 0));
+  const totalBill = Math.round(
+    (b.grossRoomTotal || 0) + (b.serviceTotal || 0) + (b.hourlySurcharge || 0) + carriedIn
+  );
+  const isOtaCollect = isBookingOtaCollect(b);
+  const isOtaSettled = b.otaSettlementStatus === 'settled';
 
-  if (b.source === 'ota' && b.paymentMethod === 'ota_debt') {
-    // Room total is tracked under OTA Receivable Debt; guest only pays services, surcharge & carried-in balance at desk
-    const guestCharge = (b.serviceTotal || 0) + (b.hourlySurcharge || 0) + carriedIn;
-    return Math.round(guestCharge - (b.guestPaid || 0) - carriedOut);
+  let depositPaid = Math.max(0, Math.round(b.depositPaid || 0));
+  let guestPaid = Math.max(0, Math.round(b.guestPaid || 0));
+  let guestPaidAtHotel = depositPaid + guestPaid;
+
+  if (bookingTransactions !== undefined) {
+    const txCalc = computeNetGuestPaidFromTransactions(bookingTransactions);
+    if (txCalc.hasPaymentTxs) {
+      // Preserve seeded depositPaid if no explicit deposit transaction doc exists in transactions
+      const preservedDeposit =
+        txCalc.depositPaid === 0 && (b.depositPaid || 0) > 0 && !isOtaCollect
+          ? Math.round(b.depositPaid || 0)
+          : txCalc.depositPaid;
+      depositPaid = preservedDeposit;
+      guestPaid = txCalc.guestPaid;
+      guestPaidAtHotel = preservedDeposit + txCalc.guestPaid;
+    } else if (isOtaCollect && b.otaSettlementStatus === 'settled') {
+      // GoHost migrated settled OTA bookings without desk payment transactions had 0 paid at desk
+      depositPaid = 0;
+      guestPaid = 0;
+      guestPaidAtHotel = 0;
+    }
+  } else if (typeof b.paidAmount === 'number') {
+    guestPaidAtHotel = Math.max(0, Math.round(b.paidAmount));
   }
-  const total =
-    (b.grossRoomTotal || 0) + (b.serviceTotal || 0) + (b.hourlySurcharge || 0) + carriedIn;
-  return Math.round(total - (b.depositPaid || 0) - (b.guestPaid || 0) - carriedOut);
+
+  const guestDeskCharges = Math.max(
+    0,
+    Math.round((b.serviceTotal || 0) + (b.hourlySurcharge || 0) + carriedIn - carriedOut)
+  );
+
+  let otaReceivableAmount = 0;
+  if (isOtaCollect) {
+    if (b.status === 'cancelled' || b.status === 'no_show') {
+      otaReceivableAmount =
+        b.otaCancelStatus === 'ota_cancel_reconciled'
+          ? Math.max(0, Math.round(b.otaCancelAdjustedDebt || 0))
+          : 0;
+    } else if (typeof b.otaReceivableAmount === 'number' && b.otaReceivableAmount >= 0) {
+      otaReceivableAmount = Math.round(b.otaReceivableAmount);
+    } else {
+      const excessDeskPaidTowardRoom = Math.max(0, guestPaidAtHotel - guestDeskCharges);
+      otaReceivableAmount = Math.max(
+        0,
+        Math.round((b.grossRoomTotal || 0) - excessDeskPaidTowardRoom)
+      );
+    }
+  }
+
+  const otaPendingDebt = isOtaCollect && !isOtaSettled ? otaReceivableAmount : 0;
+
+  let guestBalanceAtHotel = 0;
+  if (b.status !== 'cancelled' && b.status !== 'no_show') {
+    guestBalanceAtHotel = Math.max(
+      0,
+      Math.round(totalBill - carriedOut - otaReceivableAmount - guestPaidAtHotel)
+    );
+  }
+
+  return {
+    totalBill,
+    isOtaCollect,
+    isOtaSettled,
+    otaReceivableAmount,
+    otaPendingDebt,
+    guestPaidAtHotel,
+    guestBalanceAtHotel,
+    depositPaid,
+    guestPaid,
+  };
+}
+
+export function getBookingGuestBalance(b: Booking, bookingTransactions?: Transaction[]): number {
+  return getBookingFinancialSummary(b, bookingTransactions).guestBalanceAtHotel;
 }
 
 export function getDefaultPermissionsForRole(role: StaffRole): StaffPermissions {

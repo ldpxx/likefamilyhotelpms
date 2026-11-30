@@ -51,6 +51,7 @@ import {
   PaymentMethod,
   Room,
   RoomMaintenance,
+  type RoomType,
   StaffPermissions,
   StaffRole,
   StaffUser,
@@ -579,7 +580,7 @@ export async function updateBookingNote(
     newState: { note: trimmed },
     reason: 'Cập nhật ghi chú đặt phòng',
     actor,
-  }).catch(() => {});
+  }).catch(() => { });
 }
 
 export async function saveGuestDocumentImages(params: {
@@ -1093,12 +1094,14 @@ export async function checkInBooking(
 }
 
 export async function bulkCheckInGroup(bookings: Booking[], actor: ActorInfo): Promise<number> {
+  const today = todayISO();
+  const reservedList = bookings.filter((b) => b.status === 'reserved');
+  const dueList = reservedList.filter((b) => !b.checkIn || b.checkIn <= today);
+  const targets = dueList.length > 0 ? dueList : reservedList;
   let count = 0;
-  for (const b of bookings) {
-    if (b.status === 'reserved') {
-      await checkInBooking(b, actor);
-      count++;
-    }
+  for (const b of targets) {
+    await checkInBooking(b, actor);
+    count++;
   }
   return count;
 }
@@ -1274,6 +1277,7 @@ export async function updateBookingPricing(
     hourlyHours?: number;
     hourlyRoomTotal?: number;
     selectedPriceTierId?: string | null;
+    discountAmount?: number;
     checkIn?: string;
     checkOut?: string;
     reason?: string;
@@ -1284,17 +1288,23 @@ export async function updateBookingPricing(
   const isHourly = booking.bookingMode === 'hourly';
   const nextCheckIn = params.checkIn || booking.checkIn;
   const nextCheckOut = params.checkOut || booking.checkOut;
+  const nextDiscount = Math.max(
+    0,
+    Math.round(params.discountAmount ?? booking.discountAmount ?? 0)
+  );
 
   const nextDailyRates = isHourly
     ? [{ date: nextCheckIn, rate: Math.max(0, Math.round(params.hourlyRoomTotal ?? booking.grossRoomTotal)) }]
     : params.dailyRates || booking.dailyRates;
 
-  const grossRoomTotal = isHourly
+  const rawRoomTotal = isHourly
     ? Math.max(0, Math.round(params.hourlyRoomTotal ?? booking.grossRoomTotal))
     : sumDailyRates(nextDailyRates);
+  const grossRoomTotal = Math.max(0, rawRoomTotal - nextDiscount);
 
   const prevState = {
     dailyRates: booking.dailyRates,
+    discountAmount: booking.discountAmount || 0,
     grossRoomTotal: booking.grossRoomTotal,
     hourlyHours: booking.hourlyHours || null,
     checkIn: booking.checkIn,
@@ -1328,6 +1338,7 @@ export async function updateBookingPricing(
         nights: isHourly ? 0 : nextDailyRates.length,
         hourlyHours: isHourly ? params.hourlyHours ?? booking.hourlyHours ?? 1 : null,
         dailyRates: nextDailyRates,
+        discountAmount: nextDiscount,
         selectedPriceTierId: params.selectedPriceTierId ?? booking.selectedPriceTierId ?? null,
         grossRoomTotal,
         otaCommissionAmount: 0,
@@ -1342,6 +1353,7 @@ export async function updateBookingPricing(
       nights: isHourly ? 0 : nextDailyRates.length,
       hourlyHours: isHourly ? params.hourlyHours ?? booking.hourlyHours ?? 1 : null,
       dailyRates: nextDailyRates,
+      discountAmount: nextDiscount,
       selectedPriceTierId: params.selectedPriceTierId ?? booking.selectedPriceTierId ?? null,
       grossRoomTotal,
       otaCommissionAmount: 0,
@@ -1355,8 +1367,455 @@ export async function updateBookingPricing(
     targetId: booking.id,
     targetLabel: `${booking.bookingCode} (P.${booking.roomNumber})`,
     previousState: prevState,
-    newState: { grossRoomTotal, checkIn: nextCheckIn, checkOut: nextCheckOut },
+    newState: { grossRoomTotal, discountAmount: nextDiscount, checkIn: nextCheckIn, checkOut: nextCheckOut },
     reason: params.reason || 'Điều chỉnh giá phòng / thời gian lưu trú',
+    actor,
+  });
+}
+
+export async function updateBookingStaySchedule(params: {
+  booking: Booking;
+  checkIn: string;
+  checkOut: string;
+  checkInTime: string;
+  checkOutTime: string;
+  hourlyHours?: number;
+  defaultNightRate: number;
+  isAdmin?: boolean;
+  accountingLockDate?: string | null;
+  reason?: string;
+  actor: ActorInfo;
+}): Promise<void> {
+  const {
+    booking,
+    checkIn,
+    checkOut,
+    checkInTime,
+    checkOutTime,
+    defaultNightRate,
+    isAdmin,
+    accountingLockDate,
+    actor,
+  } = params;
+
+  if (!isAdmin) {
+    assertPeriodOpen(checkIn, accountingLockDate);
+  }
+  const isHourly = booking.bookingMode === 'hourly';
+  if (!isHourly && checkOut <= checkIn) {
+    throw new Error('Ngày trả phòng phải sau ngày nhận phòng ít nhất 1 đêm.');
+  }
+
+  const now = new Date().toISOString();
+  const nextHourlyHours = isHourly
+    ? Math.max(1, Math.round(params.hourlyHours ?? booking.hourlyHours ?? 2))
+    : undefined;
+
+  const fallbackRate =
+    booking.dailyRates?.[booking.dailyRates.length - 1]?.rate ||
+    booking.dailyRates?.[0]?.rate ||
+    defaultNightRate ||
+    400000;
+
+  const nextDailyRates = isHourly
+    ? [{ date: checkIn, rate: booking.grossRoomTotal }]
+    : buildDailyRates(checkIn, checkOut, fallbackRate, booking.dailyRates);
+
+  const discount = Math.max(0, Math.round(booking.discountAmount || 0));
+  const grossRoomTotal = isHourly
+    ? booking.grossRoomTotal
+    : Math.max(0, sumDailyRates(nextDailyRates) - discount);
+
+  const prevState = {
+    checkIn: booking.checkIn,
+    checkOut: booking.checkOut,
+    checkInTime: booking.checkInTime || '14:00',
+    checkOutTime: booking.checkOutTime || '12:00',
+    nights: booking.nights,
+    hourlyHours: booking.hourlyHours || null,
+    grossRoomTotal: booking.grossRoomTotal,
+  };
+
+  if (booking.status === 'reserved' || booking.status === 'in_house') {
+    const oldIv = buildBookingOccupancyInterval(
+      booking,
+      booking.checkInTime || '14:00',
+      booking.checkOutTime || '12:00',
+      DEFAULT_CLEANING_BUFFER_MINUTES,
+      now
+    );
+    const oldDates = getAffectedOccupancyDates(oldIv.startAt, oldIv.endAt, oldIv.bufferMinutes);
+    const newIv = buildBookingOccupancyInterval(
+      {
+        ...booking,
+        checkIn,
+        checkOut: isHourly ? checkIn : checkOut,
+        checkInTime,
+        checkOutTime,
+        hourlyHours: nextHourlyHours,
+      },
+      checkInTime || '14:00',
+      checkOutTime || '12:00',
+      DEFAULT_CLEANING_BUFFER_MINUTES,
+      now
+    );
+
+    await runTransaction(db, async (tx) => {
+      const occPlan = await prepareOccupancyPlanInTransaction(tx, db, {
+        release: [{ roomId: booking.roomId, id: booking.id, dates: oldDates }],
+        reserve: [{ roomId: booking.roomId, roomNumber: booking.roomNumber, interval: newIv }],
+      });
+      applyOccupancyPlanInTransaction(tx, db, occPlan);
+      tx.update(doc(db, 'bookings', booking.id), {
+        checkIn,
+        checkOut: isHourly ? checkIn : checkOut,
+        checkInTime,
+        checkOutTime,
+        nights: isHourly ? 0 : nextDailyRates.length,
+        hourlyHours: isHourly ? nextHourlyHours : null,
+        dailyRates: nextDailyRates,
+        grossRoomTotal,
+        otaCommissionAmount: 0,
+        netRoomTotal: grossRoomTotal,
+        updatedAt: now,
+      });
+    });
+  } else {
+    await updateDoc(doc(db, 'bookings', booking.id), {
+      checkIn,
+      checkOut: isHourly ? checkIn : checkOut,
+      checkInTime,
+      checkOutTime,
+      nights: isHourly ? 0 : nextDailyRates.length,
+      hourlyHours: isHourly ? nextHourlyHours : null,
+      dailyRates: nextDailyRates,
+      grossRoomTotal,
+      otaCommissionAmount: 0,
+      netRoomTotal: grossRoomTotal,
+      updatedAt: now,
+    });
+  }
+
+  await writeAuditLog({
+    actionType: 'update_stay_schedule',
+    targetId: booking.id,
+    targetLabel: `${booking.bookingCode} (P.${booking.roomNumber})`,
+    previousState: prevState,
+    newState: {
+      checkIn,
+      checkOut: isHourly ? checkIn : checkOut,
+      checkInTime,
+      checkOutTime,
+      nights: isHourly ? 0 : nextDailyRates.length,
+      grossRoomTotal,
+    },
+    reason: params.reason || 'Điều chỉnh ngày/giờ nhận trả phòng & gia hạn lưu trú',
+    actor,
+  });
+}
+
+export async function updateBookingGeneralInfo(params: {
+  booking: Booking;
+  groupSiblings: Booking[];
+  primaryGuestName: string;
+  primaryGuestPhone: string;
+  guestEmail?: string;
+  source: Booking['source'];
+  sourceLabel?: string;
+  otaChannel?: string | null;
+  otaBookingRef?: string | null;
+  tags?: string[];
+  note?: string;
+  actor: ActorInfo;
+}): Promise<void> {
+  const {
+    booking,
+    groupSiblings,
+    primaryGuestName,
+    primaryGuestPhone,
+    guestEmail,
+    source,
+    sourceLabel,
+    otaChannel,
+    otaBookingRef,
+    tags,
+    note,
+    actor,
+  } = params;
+
+  const cleanName = primaryGuestName.trim() || 'Khách lẻ';
+  const cleanPhone = primaryGuestPhone.trim();
+  const normName = normalizeVietnamese(cleanName);
+  const cleanEmail = (guestEmail || '').trim();
+  const cleanNote = (note || '').trim();
+  const cleanTags = (tags || []).map((t) => t.trim()).filter(Boolean);
+  const now = new Date().toISOString();
+
+  const targets = groupSiblings.length > 0 ? groupSiblings : [booking];
+  const batch = writeBatch(db);
+
+  for (const b of targets) {
+    const nextOccupants = (b.occupants || []).map((o) =>
+      o.isPrimary ? { ...o, fullName: cleanName, phone: cleanPhone } : o
+    );
+    batch.update(doc(db, 'bookings', b.id), {
+      primaryGuestName: cleanName,
+      primaryGuestNormalizedName: normName,
+      primaryGuestPhone: cleanPhone,
+      occupants: nextOccupants,
+      source,
+      sourceLabel: sourceLabel || null,
+      otaChannel: source === 'ota' ? otaChannel || sourceLabel || 'OTA' : null,
+      otaBookingRef: otaBookingRef?.trim() || null,
+      tags: cleanTags,
+      note: cleanNote,
+      updatedAt: now,
+    });
+  }
+
+  if (booking.groupId) {
+    batch.update(doc(db, 'booking_groups', booking.groupId), {
+      leaderName: cleanName,
+      leaderPhone: cleanPhone,
+      note: cleanNote,
+    });
+  }
+
+  if (booking.primaryGuestId && booking.primaryGuestId !== WALK_IN_DEFAULT_GUEST_ID) {
+    batch.set(
+      doc(db, 'guests', booking.primaryGuestId),
+      {
+        fullName: cleanName,
+        normalizedName: normName,
+        phone: cleanPhone,
+        normalizedPhone: normalizePhone(cleanPhone),
+        ...(cleanEmail ? { email: cleanEmail } : {}),
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+  }
+
+  await batch.commit();
+
+  await writeAuditLog({
+    actionType: 'update_booking_general_info',
+    targetId: booking.id,
+    targetLabel: `${booking.bookingCode} (P.${booking.roomNumber})`,
+    previousState: {
+      primaryGuestName: booking.primaryGuestName,
+      primaryGuestPhone: booking.primaryGuestPhone,
+      source: booking.source,
+      otaChannel: booking.otaChannel || null,
+      otaBookingRef: booking.otaBookingRef || null,
+      tags: booking.tags || [],
+      note: booking.note || '',
+    },
+    newState: {
+      primaryGuestName: cleanName,
+      primaryGuestPhone: cleanPhone,
+      email: cleanEmail || null,
+      source,
+      otaChannel: source === 'ota' ? otaChannel || sourceLabel || 'OTA' : null,
+      otaBookingRef: otaBookingRef?.trim() || null,
+      tags: cleanTags,
+      note: cleanNote,
+    },
+    reason: 'Chỉnh sửa thông tin chung đơn đặt phòng',
+    actor,
+  });
+}
+
+export async function updateBookingRoomAndCounts(params: {
+  booking: Booking;
+  targetRoom: Room;
+  targetRoomType: RoomType;
+  adultsCount: number;
+  childrenCount: number;
+  infantsCount: number;
+  recalculateDefaultRate?: boolean;
+  actor: ActorInfo;
+}): Promise<void> {
+  const {
+    booking,
+    targetRoom,
+    targetRoomType,
+    adultsCount,
+    childrenCount,
+    infantsCount,
+    recalculateDefaultRate,
+    actor,
+  } = params;
+
+  const now = new Date().toISOString();
+  const cleanAdults = Math.max(1, Math.round(adultsCount || 1));
+  const cleanChildren = Math.max(0, Math.round(childrenCount || 0));
+  const cleanInfants = Math.max(0, Math.round(infantsCount || 0));
+  const occupantCount = Math.max(booking.occupants?.length || 1, cleanAdults + cleanChildren);
+
+  let nextDailyRates = booking.dailyRates;
+  let grossRoomTotal = booking.grossRoomTotal;
+  if (recalculateDefaultRate && booking.bookingMode !== 'hourly') {
+    const defTier =
+      targetRoomType.priceTiers.find((t) => t.isDefault) || targetRoomType.priceTiers[0];
+    const rate = defTier?.price || 400000;
+    nextDailyRates = booking.dailyRates.map((d) => ({ ...d, rate }));
+    grossRoomTotal = Math.max(0, sumDailyRates(nextDailyRates) - (booking.discountAmount || 0));
+  }
+
+  const prevState = {
+    roomId: booking.roomId,
+    roomNumber: booking.roomNumber,
+    roomTypeId: booking.roomTypeId,
+    roomTypeName: booking.roomTypeName,
+    occupantCount: booking.occupantCount,
+    adultsCount: booking.adultsCount ?? booking.occupantCount,
+    childrenCount: booking.childrenCount ?? 0,
+    infantsCount: booking.infantsCount ?? 0,
+    grossRoomTotal: booking.grossRoomTotal,
+  };
+
+  const roomChanged = targetRoom.id !== booking.roomId;
+  if (roomChanged && (booking.status === 'reserved' || booking.status === 'in_house')) {
+    const oldIv = buildBookingOccupancyInterval(
+      booking,
+      booking.checkInTime || '14:00',
+      booking.checkOutTime || '12:00',
+      DEFAULT_CLEANING_BUFFER_MINUTES,
+      now
+    );
+    const oldDates = getAffectedOccupancyDates(oldIv.startAt, oldIv.endAt, oldIv.bufferMinutes);
+    const newIv = buildBookingOccupancyInterval(
+      booking,
+      booking.checkInTime || '14:00',
+      booking.checkOutTime || '12:00',
+      DEFAULT_CLEANING_BUFFER_MINUTES,
+      now
+    );
+
+    await runTransaction(db, async (tx) => {
+      const occPlan = await prepareOccupancyPlanInTransaction(tx, db, {
+        release: [{ roomId: booking.roomId, id: booking.id, dates: oldDates }],
+        reserve: [
+          { roomId: targetRoom.id, roomNumber: targetRoom.roomNumber, interval: newIv },
+        ],
+      });
+      applyOccupancyPlanInTransaction(tx, db, occPlan);
+
+      tx.update(doc(db, 'bookings', booking.id), {
+        roomId: targetRoom.id,
+        roomNumber: targetRoom.roomNumber,
+        floor: targetRoom.floor,
+        roomTypeId: targetRoomType.id,
+        roomTypeName: targetRoomType.name,
+        adultsCount: cleanAdults,
+        childrenCount: cleanChildren,
+        infantsCount: cleanInfants,
+        occupantCount,
+        dailyRates: nextDailyRates,
+        grossRoomTotal,
+        netRoomTotal: grossRoomTotal,
+        updatedAt: now,
+      });
+
+      if (booking.status === 'in_house') {
+        tx.update(doc(db, 'rooms', booking.roomId), { currentBookingId: null });
+        tx.update(doc(db, 'rooms', targetRoom.id), { currentBookingId: booking.id });
+      }
+    });
+  } else {
+    await updateDoc(doc(db, 'bookings', booking.id), {
+      roomId: targetRoom.id,
+      roomNumber: targetRoom.roomNumber,
+      floor: targetRoom.floor,
+      roomTypeId: targetRoomType.id,
+      roomTypeName: targetRoomType.name,
+      adultsCount: cleanAdults,
+      childrenCount: cleanChildren,
+      infantsCount: cleanInfants,
+      occupantCount,
+      dailyRates: nextDailyRates,
+      grossRoomTotal,
+      netRoomTotal: grossRoomTotal,
+      updatedAt: now,
+    });
+  }
+
+  await writeAuditLog({
+    actionType: 'update_room_and_guests_count',
+    targetId: booking.id,
+    targetLabel: `${booking.bookingCode} (P.${targetRoom.roomNumber})`,
+    previousState: prevState,
+    newState: {
+      roomId: targetRoom.id,
+      roomNumber: targetRoom.roomNumber,
+      roomTypeName: targetRoomType.name,
+      adultsCount: cleanAdults,
+      childrenCount: cleanChildren,
+      infantsCount: cleanInfants,
+      grossRoomTotal,
+    },
+    reason: roomChanged
+      ? `Đổi phòng P.${booking.roomNumber} → P.${targetRoom.roomNumber} & cập nhật số khách`
+      : 'Cập nhật hạng phòng & số lượng khách lưu trú',
+    actor,
+  });
+}
+
+export async function updateBookingServiceItem(params: {
+  booking: Booking;
+  serviceId: string;
+  name: string;
+  quantity: number;
+  unitPrice: number;
+  category?: string;
+  isAdmin?: boolean;
+  accountingLockDate?: string | null;
+  actor: ActorInfo;
+}): Promise<void> {
+  const { booking, serviceId, name, quantity, unitPrice, category, isAdmin, accountingLockDate, actor } = params;
+  const target = (booking.services || []).find((s) => s.id === serviceId);
+  if (!target) throw new Error('Không tìm thấy dịch vụ cần sửa.');
+
+  if (!isAdmin) {
+    const itemDate = toVietnamISODate(target.businessDate || target.occurredAt || target.addedAt) || booking.checkIn;
+    assertPeriodOpen(itemDate, accountingLockDate);
+  }
+
+  const cleanQty = Math.max(1, Math.round(quantity || 1));
+  const cleanPrice = Math.max(0, Math.round(unitPrice || 0));
+  const cleanTotal = cleanQty * cleanPrice;
+  const now = new Date().toISOString();
+
+  const nextServices = (booking.services || []).map((s) =>
+    s.id === serviceId
+      ? {
+        ...s,
+        name: name.trim(),
+        quantity: cleanQty,
+        unitPrice: cleanPrice,
+        total: cleanTotal,
+        category: category || s.category,
+      }
+      : s
+  );
+  const serviceTotal = nextServices
+    .filter((i) => i.status !== 'voided')
+    .reduce((sum, i) => sum + i.total, 0);
+
+  await updateDoc(doc(db, 'bookings', booking.id), {
+    services: nextServices,
+    serviceTotal,
+    updatedAt: now,
+  });
+
+  await writeAuditLog({
+    actionType: 'update_booking_service',
+    targetId: booking.id,
+    targetLabel: `${booking.bookingCode} (P.${booking.roomNumber})`,
+    previousState: { serviceId, name: target.name, quantity: target.quantity, unitPrice: target.unitPrice, total: target.total },
+    newState: { serviceId, name: name.trim(), quantity: cleanQty, unitPrice: cleanPrice, total: cleanTotal, serviceTotal },
+    reason: `Chỉnh sửa dịch vụ "${name.trim()}"`,
     actor,
   });
 }

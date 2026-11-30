@@ -34,14 +34,22 @@ import type {
   ServiceCatalogItem,
   ServiceItemGroup,
 } from '../types/pms';
-import { classifyServiceGroup, getServiceGroupLabel } from '../lib/revenueMetrics';
 import {
+  classifyServiceGroup,
+  doBookingIntervalsOverlap,
+  getServiceGroupLabel,
+  isRoomBlockedByMaintenance,
+} from '../lib/revenueMetrics';
+import {
+  addDays,
+  buildDailyRates,
   calculateHourlyRoomTotal,
   diffDays,
   formatCurrency,
   formatDateTimeVN,
   formatDateVN,
   formatShortDate,
+  getBookingFinancialSummary,
   getBookingGuestBalance,
   getCancellationTypeLabel,
   getDepositResolutionLabel,
@@ -60,13 +68,18 @@ import {
   checkInBooking,
   checkOutBooking,
   consolidateRoomIntoTarget,
+  createOtaPayoutBatch,
   mergeBookingsIntoGroup,
   recordTransaction,
   removeBookingService,
   transferBookingRoom,
   undoBookingAction,
+  updateBookingGeneralInfo,
   updateBookingNote,
   updateBookingPricing,
+  updateBookingRoomAndCounts,
+  updateBookingServiceItem,
+  updateBookingStaySchedule,
   updateHourlySurcharge,
   upsertGuestProfile,
 } from '../lib/pmsActions';
@@ -78,6 +91,13 @@ import { DepositResolutionModal } from './DepositResolutionModal';
 import { UndoCancelModal } from './UndoCancelModal';
 import { PostStayAccountingModal, type PostStayModalMode } from './PostStayAccountingModal';
 import { ReclassifyPaymentModal } from './ReclassifyPaymentModal';
+import { DateInputVN } from './DateInputVN';
+import {
+  APP_INPUT_CLASS,
+  APP_SELECT_CLASS,
+  AppModal,
+  CurrencyInput,
+} from './AppDialogs';
 
 export type BookingDetailTab = 'details' | 'occupants' | 'payment' | 'history';
 
@@ -88,6 +108,7 @@ interface BookingDetailModalProps {
   preselectedTransferRoom?: Room | null;
   onClose: () => void;
   onOpenFormPreview: (booking: Booking, type: FormTemplateType) => void;
+  onJumpToOtaReconciliation?: () => void;
 }
 
 export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
@@ -97,12 +118,15 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
   preselectedTransferRoom = null,
   onClose,
   onOpenFormPreview,
+  onJumpToOtaReconciliation,
 }) => {
   const {
     bookings,
     groups,
     activeRooms,
     roomTypes,
+    activeBookingSources,
+    maintenances,
     guests,
     customerGroups,
     transactions,
@@ -170,8 +194,53 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
   // Pricing edit state (scoped to active sub-panel room)
   const [editRates, setEditRates] = useState<DailyRate[]>([]);
   const [editTierId, setEditTierId] = useState<string | null>(null);
+  const [editDiscount, setEditDiscount] = useState<number>(0);
   const [editHourlyHours, setEditHourlyHours] = useState<number>(2);
   const [editHourlyTotal, setEditHourlyTotal] = useState<number>(0);
+
+  // Full General Info Modal state
+  const [showGeneralModal, setShowGeneralModal] = useState(false);
+  const [genName, setGenName] = useState('');
+  const [genPhone, setGenPhone] = useState('');
+  const [genEmail, setGenEmail] = useState('');
+  const [genSourceId, setGenSourceId] = useState('');
+  const [genOtaRef, setGenOtaRef] = useState('');
+  const [genTagsText, setGenTagsText] = useState('');
+  const [genNote, setGenNote] = useState('');
+
+  // Stay Date & Time Edit Modal state (Requirement 2)
+  const [stayModalTarget, setStayModalTarget] = useState<Booking | null>(null);
+  const [stayCheckIn, setStayCheckIn] = useState('');
+  const [stayCheckOut, setStayCheckOut] = useState('');
+  const [stayCheckInTime, setStayCheckInTime] = useState('14:00');
+  const [stayCheckOutTime, setStayCheckOutTime] = useState('12:00');
+  const [stayHourlyHours, setStayHourlyHours] = useState(2);
+  const [stayReason, setStayReason] = useState('');
+
+  // Room & Guest Count Edit Modal state (Requirement 4.2)
+  const [roomGuestsModalTarget, setRoomGuestsModalTarget] = useState<Booking | null>(null);
+  const [rgRoomId, setRgRoomId] = useState('');
+  const [rgRoomTypeId, setRgRoomTypeId] = useState('');
+  const [rgAdults, setRgAdults] = useState(2);
+  const [rgChildren, setRgChildren] = useState(0);
+  const [rgInfants, setRgInfants] = useState(0);
+  const [rgRecalcRate, setRgRecalcRate] = useState(false);
+
+  // Service Item Edit Modal state (Requirement 4.2)
+  const [editingServiceItem, setEditingServiceItem] = useState<{
+    booking: Booking;
+    serviceId: string;
+    name: string;
+    quantity: number;
+    unitPrice: number;
+    category: string;
+  } | null>(null);
+
+  // Quick Settle OTA Debt Modal state (Requirement 1 & 4.4)
+  const [showQuickSettleOtaModal, setShowQuickSettleOtaModal] = useState(false);
+  const [quickOtaPayoutDate, setQuickOtaPayoutDate] = useState(todayISO());
+  const [quickOtaActualAmount, setQuickOtaActualAmount] = useState(0);
+  const [quickOtaNote, setQuickOtaNote] = useState('');
 
   // Service state (quick-pick from centralized serviceCatalog OR custom entry)
   const [serviceCatalogFilter, setServiceCatalogFilter] = useState<'all' | ServiceItemGroup>('all');
@@ -335,20 +404,31 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
     (b) => b.status !== 'cancelled' && b.status !== 'no_show'
   );
   const metricsScope = nonCancelledSiblings.length > 0 ? nonCancelledSiblings : groupSiblings;
-  const scopeTotalAmount = metricsScope.reduce(
-    (s, b) => s + (b.grossRoomTotal || 0) + (b.serviceTotal || 0) + (b.hourlySurcharge || 0),
-    0
+
+  const scopeFinSummaries = metricsScope.map((b) =>
+    getBookingFinancialSummary(
+      b,
+      scopeTransactions.filter((t) => t.bookingId === b.id)
+    )
   );
-  const scopeTotalPaid = metricsScope.reduce(
-    (s, b) => s + (b.depositPaid || 0) + (b.guestPaid || 0),
-    0
+  const scopeTotalAmount = scopeFinSummaries.reduce((s, f) => s + f.totalBill, 0);
+  const scopeTotalPaid = scopeFinSummaries.reduce((s, f) => s + f.guestPaidAtHotel, 0);
+  const scopeOtaReceivable = scopeFinSummaries.reduce((s, f) => s + f.otaReceivableAmount, 0);
+  const scopeOtaPendingDebt = scopeFinSummaries.reduce((s, f) => s + f.otaPendingDebt, 0);
+  const scopeHasOtaCollect = scopeFinSummaries.some(
+    (f) => f.isOtaCollect && f.otaReceivableAmount > 0
   );
+  const scopeIsOtaSettled = scopeHasOtaCollect && scopeOtaPendingDebt === 0;
   const scopeTotalBalance = Math.max(
     0,
-    metricsScope.reduce((s, b) => s + Math.max(0, getBookingGuestBalance(b)), 0)
+    scopeFinSummaries.reduce((s, f) => s + f.guestBalanceAtHotel, 0)
   );
 
-  const guestBalance = getBookingGuestBalance(booking);
+  const currentBookingFin = getBookingFinancialSummary(
+    booking,
+    scopeTransactions.filter((t) => t.bookingId === booking.id)
+  );
+  const guestBalance = currentBookingFin.guestBalanceAtHotel;
   const today = todayISO();
   const defaultCiTime = hotelConfig.checkInTime || '14:00';
   const defaultCoTime = hotelConfig.checkOutTime || '12:00';
@@ -379,6 +459,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
     if (panel === 'pricing') {
       setEditRates(rb.dailyRates || []);
       setEditTierId(rb.selectedPriceTierId || null);
+      setEditDiscount(rb.discountAmount || 0);
       setEditHourlyHours(rb.hourlyHours || 2);
       setEditHourlyTotal(rb.grossRoomTotal || 0);
     } else if (panel === 'services') {
@@ -460,6 +541,317 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
     }
   };
 
+  const openGeneralBookingModal = () => {
+    const matchedSrc = activeBookingSources.find(
+      (s) =>
+        (rootBooking.source === 'ota' &&
+          s.kind === 'ota' &&
+          s.name.toLowerCase() === (rootBooking.otaChannel || '').toLowerCase()) ||
+        (rootBooking.source !== 'ota' &&
+          s.name.toLowerCase() === (rootBooking.sourceLabel || '').toLowerCase())
+    );
+    setGenName(
+      (isMultiRoomGroup && groupRecord?.leaderName) || rootBooking.primaryGuestName || ''
+    );
+    setGenPhone(
+      (isMultiRoomGroup && groupRecord?.leaderPhone) || rootBooking.primaryGuestPhone || ''
+    );
+    setGenEmail(primaryGuestRecord?.email || '');
+    setGenSourceId(matchedSrc?.id || activeBookingSources[0]?.id || 'src_walk_in');
+    setGenOtaRef(rootBooking.otaBookingRef || '');
+    setGenTagsText((rootBooking.tags || []).join(', '));
+    setGenNote(rootBooking.note || '');
+    setShowGeneralModal(true);
+  };
+
+  const handleSaveGeneralModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!genName.trim()) {
+      notify('Họ tên khách không được để trống', 'warning');
+      return;
+    }
+    const srcCfg = activeBookingSources.find((s) => s.id === genSourceId);
+    const isOta = srcCfg?.kind === 'ota';
+    const mappedSource: Booking['source'] = isOta
+      ? 'ota'
+      : genSourceId === 'src_loyal'
+        ? 'loyal_guest'
+        : genSourceId === 'src_phone'
+          ? 'phone'
+          : genSourceId === 'src_zalo'
+            ? 'zalo'
+            : genSourceId === 'src_facebook'
+              ? 'facebook'
+              : genSourceId === 'src_corporate'
+                ? 'corporate'
+                : isMultiRoomGroup
+                  ? 'group'
+                  : 'walk_in';
+
+    setBusy(true);
+    try {
+      await updateBookingGeneralInfo({
+        booking: rootBooking,
+        groupSiblings,
+        primaryGuestName: genName.trim(),
+        primaryGuestPhone: genPhone.trim(),
+        guestEmail: genEmail.trim(),
+        source: mappedSource,
+        sourceLabel: srcCfg?.name || getSourceLabel(mappedSource),
+        otaChannel: isOta ? srcCfg?.name || 'OTA' : null,
+        otaBookingRef: genOtaRef.trim(),
+        tags: genTagsText
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean),
+        note: genNote.trim(),
+        actor,
+      });
+      setShowGeneralModal(false);
+      notify('Đã cập nhật thông tin chung đơn đặt phòng');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Lỗi lưu thông tin chung', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openStayScheduleModal = (rb: Booking) => {
+    setStayModalTarget(rb);
+    setStayCheckIn(rb.checkIn);
+    setStayCheckOut(rb.checkOut);
+    setStayCheckInTime(rb.checkInTime || defaultCiTime);
+    setStayCheckOutTime(rb.checkOutTime || defaultCoTime);
+    setStayHourlyHours(rb.hourlyHours || 2);
+    setStayReason('');
+  };
+
+  const handleQuickExtendStay = (nightsDelta: number) => {
+    if (!stayModalTarget) return;
+    const baseOut = stayCheckOut > stayCheckIn ? stayCheckOut : addDays(stayCheckIn, 1);
+    const nextOut = addDays(baseOut, nightsDelta);
+    setStayCheckOut(nextOut);
+    setStayReason(`Gia hạn thêm +${nightsDelta} đêm (đến ${formatDateVN(nextOut)})`);
+  };
+
+  const stayConflictInfo = useMemo(() => {
+    if (!stayModalTarget || !stayCheckIn || !stayCheckOut) return null;
+    const isHourly = stayModalTarget.bookingMode === 'hourly';
+    if (!isHourly && stayCheckOut <= stayCheckIn) {
+      return 'Ngày trả phòng phải sau ngày nhận phòng ít nhất 1 đêm.';
+    }
+    if (
+      isRoomBlockedByMaintenance(
+        stayModalTarget.roomId,
+        maintenances,
+        stayCheckIn,
+        isHourly ? addDays(stayCheckIn, 1) : stayCheckOut
+      )
+    ) {
+      return `Phòng P.${stayModalTarget.roomNumber} đang có lịch bảo trì trong khoảng ngày đã chọn.`;
+    }
+    const candidate = {
+      bookingMode: stayModalTarget.bookingMode,
+      checkIn: stayCheckIn,
+      checkOut: isHourly ? stayCheckIn : stayCheckOut,
+      checkInTime: stayCheckInTime || defaultCiTime,
+      checkOutTime: stayCheckOutTime || defaultCoTime,
+      hourlyHours: stayHourlyHours,
+    };
+    const conflictBooking = bookings.find(
+      (b) =>
+        b.id !== stayModalTarget.id &&
+        b.roomId === stayModalTarget.roomId &&
+        isBookingBlockingCalendar(b.status) &&
+        doBookingIntervalsOverlap(
+          b,
+          candidate,
+          defaultCiTime,
+          defaultCoTime,
+          hotelConfig.hourlyCleaningBufferMinutes ?? 5
+        )
+    );
+    if (conflictBooking) {
+      return `Trùng lịch phòng P.${stayModalTarget.roomNumber} với đơn ${conflictBooking.bookingCode} — Khách: ${conflictBooking.primaryGuestName} (${formatDateVN(
+        conflictBooking.checkIn
+      )} → ${formatDateVN(conflictBooking.checkOut)}).`;
+    }
+    return null;
+  }, [
+    stayModalTarget,
+    stayCheckIn,
+    stayCheckOut,
+    stayCheckInTime,
+    stayCheckOutTime,
+    stayHourlyHours,
+    maintenances,
+    bookings,
+    defaultCiTime,
+    defaultCoTime,
+    hotelConfig.hourlyCleaningBufferMinutes,
+  ]);
+
+  const stayPreviewMetrics = useMemo(() => {
+    if (!stayModalTarget || !stayCheckIn || !stayCheckOut) return { nights: 0, total: 0 };
+    if (stayModalTarget.bookingMode === 'hourly') {
+      return { nights: 0, total: stayModalTarget.grossRoomTotal };
+    }
+    if (stayCheckOut <= stayCheckIn) return { nights: 0, total: 0 };
+    const rt = roomTypes.find((t) => t.id === stayModalTarget.roomTypeId);
+    const defTier = rt?.priceTiers.find((p) => p.isDefault) || rt?.priceTiers[0];
+    const fallbackRate =
+      stayModalTarget.dailyRates?.[stayModalTarget.dailyRates.length - 1]?.rate ||
+      stayModalTarget.dailyRates?.[0]?.rate ||
+      defTier?.price ||
+      400000;
+    const previewRates = buildDailyRates(
+      stayCheckIn,
+      stayCheckOut,
+      fallbackRate,
+      stayModalTarget.dailyRates
+    );
+    const total = Math.max(
+      0,
+      sumDailyRates(previewRates) - (stayModalTarget.discountAmount || 0)
+    );
+    return { nights: previewRates.length, total };
+  }, [stayModalTarget, stayCheckIn, stayCheckOut, roomTypes]);
+
+  const handleSaveStayScheduleModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!stayModalTarget || stayConflictInfo) return;
+    const rt = roomTypes.find((t) => t.id === stayModalTarget.roomTypeId);
+    const defTier = rt?.priceTiers.find((p) => p.isDefault) || rt?.priceTiers[0];
+    setBusy(true);
+    try {
+      await updateBookingStaySchedule({
+        booking: stayModalTarget,
+        checkIn: stayCheckIn,
+        checkOut: stayCheckOut,
+        checkInTime: stayCheckInTime || defaultCiTime,
+        checkOutTime: stayCheckOutTime || defaultCoTime,
+        hourlyHours: stayHourlyHours,
+        defaultNightRate: defTier?.price || 400000,
+        isAdmin,
+        accountingLockDate: hotelConfig.accountingLockDate,
+        reason: stayReason.trim() || undefined,
+        actor,
+      });
+      notify(
+        `Đã cập nhật lịch lưu trú P.${stayModalTarget.roomNumber} (${formatShortDate(
+          stayCheckIn
+        )} → ${formatShortDate(stayCheckOut)})`
+      );
+      setStayModalTarget(null);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Lỗi cập nhật ngày lưu trú', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openRoomAndGuestsModal = (rb: Booking) => {
+    setRoomGuestsModalTarget(rb);
+    setRgRoomId(rb.roomId);
+    setRgRoomTypeId(rb.roomTypeId);
+    setRgAdults(rb.adultsCount ?? Math.max(1, rb.occupantCount || 1));
+    setRgChildren(rb.childrenCount ?? 0);
+    setRgInfants(rb.infantsCount ?? 0);
+    setRgRecalcRate(false);
+  };
+
+  const handleSaveRoomAndGuestsModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!roomGuestsModalTarget) return;
+    const targetRoom =
+      activeRooms.find((r) => r.id === rgRoomId) ||
+      activeRooms.find((r) => r.id === roomGuestsModalTarget.roomId);
+    if (!targetRoom) return;
+    const targetRoomType =
+      roomTypes.find((rt) => rt.id === rgRoomTypeId) ||
+      roomTypes.find((rt) => rt.id === targetRoom.roomTypeId) ||
+      roomTypes[0];
+    if (!targetRoomType) return;
+
+    setBusy(true);
+    try {
+      await updateBookingRoomAndCounts({
+        booking: roomGuestsModalTarget,
+        targetRoom,
+        targetRoomType,
+        adultsCount: rgAdults,
+        childrenCount: rgChildren,
+        infantsCount: rgInfants,
+        recalculateDefaultRate: rgRecalcRate,
+        actor,
+      });
+      notify(`Đã cập nhật thông tin phòng P.${targetRoom.roomNumber} & số lượng khách`);
+      setRoomGuestsModalTarget(null);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Lỗi đổi phòng / cập nhật số khách', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveEditedServiceItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingServiceItem || !editingServiceItem.name.trim()) return;
+    setBusy(true);
+    try {
+      await updateBookingServiceItem({
+        booking: editingServiceItem.booking,
+        serviceId: editingServiceItem.serviceId,
+        name: editingServiceItem.name.trim(),
+        quantity: editingServiceItem.quantity,
+        unitPrice: editingServiceItem.unitPrice,
+        category: editingServiceItem.category,
+        isAdmin,
+        accountingLockDate: hotelConfig.accountingLockDate,
+        actor,
+      });
+      notify(`Đã cập nhật dịch vụ "${editingServiceItem.name.trim()}"`);
+      setEditingServiceItem(null);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Lỗi sửa dịch vụ', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleQuickSettleOtaDebt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const unsettledOtaSiblings = metricsScope.filter(
+      (b) => getBookingFinancialSummary(b).otaPendingDebt > 0
+    );
+    if (unsettledOtaSiblings.length === 0) return;
+    setBusy(true);
+    try {
+      const ch =
+        rootBooking.otaChannel || rootBooking.sourceLabel || 'Công nợ OTA';
+      const batch = await createOtaPayoutBatch({
+        otaChannel: ch,
+        payoutDate: quickOtaPayoutDate || today,
+        bookings: unsettledOtaSiblings,
+        actualReceivedAmount:
+          quickOtaActualAmount > 0 ? quickOtaActualAmount : scopeOtaPendingDebt,
+        accountingLockDate: hotelConfig.accountingLockDate,
+        note: quickOtaNote.trim() || `Xác nhận nhanh tiền OTA về từ đơn ${headerCode}`,
+        actor,
+      });
+      setShowQuickSettleOtaModal(false);
+      notify(
+        `Đã xác nhận tiền OTA về TK (Lô ${batch.batchCode} · ${formatCurrency(
+          batch.actualReceivedAmount
+        )})`
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Lỗi quyết toán công nợ OTA', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSaveGeneralGuest = async () => {
     if (!guestNameDraft.trim()) {
       notify('Họ tên khách không được để trống', 'warning');
@@ -520,6 +912,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
           {
             dailyRates: editRates,
             selectedPriceTierId: editTierId,
+            discountAmount: editDiscount,
           },
           actor
         );
@@ -1021,15 +1414,14 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                   <h3 className="text-[11px] font-bold tracking-wider uppercase text-[#8A847C]">
                     Thông tin chung
                   </h3>
-                  {!editingGuestBasic && (
-                    <button
-                      type="button"
-                      onClick={() => setEditingGuestBasic(true)}
-                      className="text-[12px] text-[#0F5132] font-medium inline-flex items-center gap-1 hover:underline"
-                    >
-                      <Pencil className="w-3 h-3" /> Sửa
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    data-testid="edit-general-info-btn"
+                    onClick={openGeneralBookingModal}
+                    className="text-[12px] text-[#0F5132] font-medium inline-flex items-center gap-1 hover:underline"
+                  >
+                    <Pencil className="w-3 h-3" /> Sửa thông tin đơn
+                  </button>
                 </div>
 
                 <div className="flex items-center gap-3">
@@ -1168,6 +1560,22 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                     </span>
                   </div>
 
+                  {rootBooking.tags && rootBooking.tags.length > 0 && (
+                    <div className="py-2 flex items-center justify-between gap-3">
+                      <span className="text-[#8A847C]">Nhãn / Tag</span>
+                      <div className="flex flex-wrap justify-end gap-1">
+                        {rootBooking.tags.map((tg) => (
+                          <span
+                            key={tg}
+                            className="px-2 py-0.5 rounded-full bg-[#E8F3EC] text-[#0F5132] text-[11px] font-medium"
+                          >
+                            {tg}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="pt-2 space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[#8A847C] inline-flex items-center gap-1">
@@ -1298,8 +1706,38 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                           </div>
                         </button>
 
-                        {/* Per-Room "Thao tác" Action Menu */}
-                        <div className="relative shrink-0">
+                        {/* Per-Room Quick Actions + "Thao tác" Action Menu */}
+                        <div className="flex items-center gap-1.5 relative shrink-0">
+                          {rb.status === 'reserved' && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleCheckInRoom(rb);
+                              }}
+                              data-testid={`room-quick-checkin-btn-${rb.roomNumber}`}
+                              className="min-h-[36px] px-2.5 rounded-lg bg-[#0F5132] hover:bg-[#0B3D26] text-white text-[12px] font-semibold inline-flex items-center gap-1"
+                              title={`Nhận phòng riêng P.${rb.roomNumber}`}
+                            >
+                              <LogIn className="w-3.5 h-3.5" />
+                              <span>Nhận phòng</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openStayScheduleModal(rb);
+                            }}
+                            data-testid={`room-quick-dates-btn-${rb.roomNumber}`}
+                            className="min-h-[36px] px-2 rounded-lg border border-[#E7E3DA] bg-white hover:border-[#0F5132] text-[#0F5132] text-[11px] font-semibold inline-flex items-center gap-1"
+                            title={`Sửa ngày nhận/trả hoặc gia hạn P.${rb.roomNumber}`}
+                          >
+                            <Clock className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">Gia hạn</span>
+                          </button>
                           <button
                             type="button"
                             onClick={(e) => {
@@ -1319,7 +1757,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                                 className="fixed inset-0 z-40"
                                 onClick={() => setOpenRoomActionMenuId(null)}
                               />
-                              <div className="absolute right-0 top-10 z-50 w-52 bg-white border border-[#E7E3DA] rounded-xl shadow-2xl py-1.5 text-[12px]">
+                              <div className="absolute right-0 top-10 z-50 w-56 bg-white border border-[#E7E3DA] rounded-xl shadow-2xl py-1.5 text-[12px]">
                                 {rb.status === 'reserved' && (
                                   <button
                                     type="button"
@@ -1332,6 +1770,26 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                                     <LogIn className="w-3.5 h-3.5" /> Nhận phòng P.{rb.roomNumber}
                                   </button>
                                 )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenRoomActionMenuId(null);
+                                    openStayScheduleModal(rb);
+                                  }}
+                                  className="w-full min-h-[38px] px-3.5 text-left hover:bg-[#FAF9F6] text-[#1C1B18] flex items-center gap-2"
+                                >
+                                  <Clock className="w-3.5 h-3.5 text-[#0F5132]" /> Sửa ngày / Gia hạn lưu trú
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenRoomActionMenuId(null);
+                                    openRoomAndGuestsModal(rb);
+                                  }}
+                                  className="w-full min-h-[38px] px-3.5 text-left hover:bg-[#FAF9F6] text-[#1C1B18] flex items-center gap-2"
+                                >
+                                  <BedDouble className="w-3.5 h-3.5 text-[#0F5132]" /> Đổi phòng / Loại phòng &amp; Số khách
+                                </button>
                                 {rb.status === 'in_house' && (
                                   <button
                                     type="button"
@@ -1407,26 +1865,45 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                           data-testid={`room-accordion-body-${rb.roomNumber}`}
                           className="px-3.5 pb-3.5 pt-2 border-t border-[#F1EFEA] space-y-2.5 text-[13px]"
                         >
-                          {/* Visual Check-in ── [Nights] ── Check-out inside room card */}
-                          <div className="p-2.5 rounded-xl bg-[#FAF9F6] border border-[#EFECE4] flex items-center justify-between gap-2 text-[12px]">
-                            <div>
-                              <div className="text-[10px] text-[#8A847C]">Nhận phòng</div>
-                              <div className="font-mono-num font-semibold text-[#1C1B18]">
-                                {formatShortDate(rb.checkIn)} · {rbCiTime}
+                          {/* Visual Check-in ── [Nights] ── Check-out inside room card (Clickable to edit dates / extend stay!) */}
+                          <div
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => openStayScheduleModal(rb)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') openStayScheduleModal(rb);
+                            }}
+                            data-testid={`room-timeline-box-${rb.roomNumber}`}
+                            className="p-2.5 rounded-xl bg-[#FAF9F6] hover:bg-[#F2EFE8] border border-[#EFECE4] hover:border-[#0F5132]/40 transition-colors cursor-pointer space-y-2 text-[12px]"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <div className="text-[10px] text-[#8A847C]">Nhận phòng</div>
+                                <div className="font-mono-num font-semibold text-[#1C1B18]">
+                                  {formatShortDate(rb.checkIn)} · {rbCiTime}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <span className="w-3 h-px bg-[#D6D1C7]" />
+                                <span className="px-2 py-0.5 rounded-full bg-white border border-[#E7E3DA] font-mono-num text-[11px] font-semibold text-[#0F5132]">
+                                  {rbIsHourly ? `${rb.hourlyHours || 1} giờ` : `${rb.nights} đêm`}
+                                </span>
+                                <span className="w-3 h-px bg-[#D6D1C7]" />
+                              </div>
+                              <div className="text-right">
+                                <div className="text-[10px] text-[#8A847C]">Trả phòng</div>
+                                <div className="font-mono-num font-semibold text-[#1C1B18]">
+                                  {formatShortDate(rb.checkOut)} · {rbCoTime}
+                                </div>
                               </div>
                             </div>
-                            <div className="flex items-center gap-1">
-                              <span className="w-3 h-px bg-[#D6D1C7]" />
-                              <span className="px-2 py-0.5 rounded-full bg-white border border-[#E7E3DA] font-mono-num text-[11px] font-semibold text-[#0F5132]">
-                                {rbIsHourly ? `${rb.hourlyHours || 1} giờ` : `${rb.nights} đêm`}
+                            <div className="flex items-center justify-end pt-1 border-t border-[#EAE6DC]/70">
+                              <span
+                                data-testid={`room-edit-dates-btn-${rb.roomNumber}`}
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F5132] hover:underline"
+                              >
+                                <Pencil className="w-3 h-3" /> Sửa ngày / Gia hạn
                               </span>
-                              <span className="w-3 h-px bg-[#D6D1C7]" />
-                            </div>
-                            <div className="text-right">
-                              <div className="text-[10px] text-[#8A847C]">Trả phòng</div>
-                              <div className="font-mono-num font-semibold text-[#1C1B18]">
-                                {formatShortDate(rb.checkOut)} · {rbCoTime}
-                              </div>
                             </div>
                           </div>
 
@@ -1438,12 +1915,21 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                                 {rb.bookingCode}
                               </span>
                             </div>
-                            <div className="py-2 flex items-center justify-between gap-2">
-                              <span className="text-[#8A847C]">Loại phòng</span>
-                              <span className="font-medium text-[#1C1B18] text-right">
-                                {rb.roomTypeName}
+                            <button
+                              type="button"
+                              onClick={() => openRoomAndGuestsModal(rb)}
+                              data-testid={`room-edit-room-guests-btn-${rb.roomNumber}`}
+                              className="w-full py-2 flex items-center justify-between gap-2 text-left hover:bg-[#FAF9F6] rounded-lg px-1 -mx-1"
+                            >
+                              <span className="text-[#8A847C]">Phòng &amp; Loại phòng</span>
+                              <span className="font-medium text-[#1C1B18] inline-flex items-center gap-1 text-right">
+                                P.{rb.roomNumber} · {rb.roomTypeName} ·{' '}
+                                {rb.adultsCount ?? Math.max(1, rb.occupantCount || 1)} NL
+                                {rb.childrenCount ? ` · ${rb.childrenCount} TE` : ''}
+                                {rb.infantsCount ? ` · ${rb.infantsCount} SS` : ''}
+                                <ChevronRight className="w-4 h-4 text-[#8A847C]" />
                               </span>
-                            </div>
+                            </button>
                             <button
                               type="button"
                               onClick={() => {
@@ -1520,16 +2006,28 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                                     </div>
                                   </div>
                                 ) : (
-                                  <PricingEditor
-                                    roomType={rbRoomType}
-                                    dailyRates={editRates}
-                                    selectedTierId={editTierId}
-                                    onChange={(nextRates, nextTierId) => {
-                                      setEditRates(nextRates);
-                                      if (nextTierId !== undefined) setEditTierId(nextTierId);
-                                    }}
-                                    compact
-                                  />
+                                  <div className="space-y-2.5">
+                                    <PricingEditor
+                                      roomType={rbRoomType}
+                                      dailyRates={editRates}
+                                      selectedTierId={editTierId}
+                                      onChange={(nextRates, nextTierId) => {
+                                        setEditRates(nextRates);
+                                        if (nextTierId !== undefined) setEditTierId(nextTierId);
+                                      }}
+                                      compact
+                                    />
+                                    <div className="pt-2 border-t border-[#E7E3DA]">
+                                      <label className="block text-[11px] text-[#57534E] mb-1">
+                                        Giảm giá phòng (VNĐ)
+                                      </label>
+                                      <CurrencyInput
+                                        testId={`room-discount-input-${rb.roomNumber}`}
+                                        value={editDiscount}
+                                        onChange={setEditDiscount}
+                                      />
+                                    </div>
+                                  </div>
                                 )}
                                 <div className="flex items-center justify-end gap-2">
                                   <button
@@ -1685,21 +2183,41 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                                             <strong>{formatCurrency(sv.total)}</strong>
                                           </div>
                                         </div>
-                                        <button
-                                          type="button"
-                                          onClick={async () => {
-                                            await removeBookingService(
-                                              rb,
-                                              sv.id,
-                                              hotelConfig.accountingLockDate
-                                            );
-                                            notify('Đã xóa dịch vụ');
-                                          }}
-                                          className="p-1.5 text-[#8A847C] hover:text-[#B91C1C]"
-                                          aria-label="Xóa dịch vụ"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        </button>
+                                        <div className="flex items-center gap-1 shrink-0">
+                                          <button
+                                            type="button"
+                                            data-testid={`edit-service-item-btn-${sv.id}`}
+                                            onClick={() =>
+                                              setEditingServiceItem({
+                                                booking: rb,
+                                                serviceId: sv.id,
+                                                name: sv.name,
+                                                quantity: sv.quantity,
+                                                unitPrice: sv.unitPrice,
+                                                category: sv.category || 'drink',
+                                              })
+                                            }
+                                            className="p-1.5 text-[#8A847C] hover:text-[#0F5132]"
+                                            aria-label="Sửa dịch vụ"
+                                          >
+                                            <Pencil className="w-3.5 h-3.5" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={async () => {
+                                              await removeBookingService(
+                                                rb,
+                                                sv.id,
+                                                hotelConfig.accountingLockDate
+                                              );
+                                              notify('Đã xóa dịch vụ');
+                                            }}
+                                            className="p-1.5 text-[#8A847C] hover:text-[#B91C1C]"
+                                            aria-label="Xóa dịch vụ"
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                          </button>
+                                        </div>
                                       </div>
                                     ))}
                                   </div>
@@ -1885,32 +2403,149 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
           {/* ================= TAB 3: THANH TOÁN ================= */}
           {tab === 'payment' && (
             <div className="space-y-4" data-testid="detail-tab-payment-panel">
-              {/* 3-Column Financial Summary */}
-              <div className="grid grid-cols-3 gap-2">
-                <div className="p-3 rounded-xl bg-white border border-[#E7E3DA]">
-                  <div className="text-[11px] text-[#8A847C]">
-                    {isMultiRoomGroup ? 'Tổng cả đoàn' : 'Tổng hóa đơn'}
+              {/* Financial Summary: 4 clear indicators for OTA-Collect bookings, 3 for Direct bookings */}
+              {scopeHasOtaCollect ? (
+                <div className="space-y-2" data-testid="payment-ota-4stats-grid">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div
+                      data-testid="payment-stat-total-bill"
+                      className="p-3 rounded-xl bg-white border border-[#E7E3DA]"
+                    >
+                      <div className="text-[11px] text-[#8A847C]">Tổng hóa đơn</div>
+                      <div className="font-mono-num text-[14px] font-bold text-[#1C1B18] mt-0.5">
+                        {formatCurrency(scopeTotalAmount)}
+                      </div>
+                    </div>
+
+                    <div
+                      data-testid="payment-stat-guest-paid"
+                      className="p-3 rounded-xl bg-white border border-[#E7E3DA]"
+                    >
+                      <div className="text-[11px] text-[#8A847C]">Khách đã trả tại KS</div>
+                      <div className="font-mono-num text-[14px] font-bold text-[#0F5132] mt-0.5">
+                        {formatCurrency(scopeTotalPaid)}
+                      </div>
+                    </div>
+
+                    <div
+                      data-testid="payment-stat-ota-debt"
+                      className="p-3 rounded-xl bg-[#FFF7ED] border border-[#FED7AA]"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] text-[#9A3412] font-medium">
+                          Công nợ OTA chờ thu
+                        </span>
+                      </div>
+                      <div className="font-mono-num text-[14px] font-bold text-[#C2410C] mt-0.5">
+                        {formatCurrency(scopeOtaReceivable)}
+                      </div>
+                      <div className="mt-1">
+                        <span
+                          className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                            scopeIsOtaSettled
+                              ? 'bg-[#E8F3EC] text-[#0F5132]'
+                              : 'bg-[#FFEDD5] text-[#9A3412]'
+                          }`}
+                        >
+                          {scopeIsOtaSettled ? 'Đã về TK' : 'Chưa đối soát OTA'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div
+                      data-testid="payment-stat-guest-balance"
+                      className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E7E3DA]"
+                    >
+                      <div className="text-[11px] text-[#8A847C]">Khách còn thiếu tại KS</div>
+                      <div
+                        className={`font-mono-num text-[14px] font-bold mt-0.5 ${
+                          scopeTotalBalance > 0 ? 'text-[#B45309]' : 'text-[#0F5132]'
+                        }`}
+                      >
+                        {formatCurrency(scopeTotalBalance)}
+                      </div>
+                      {scopeTotalBalance === 0 && (
+                        <div className="text-[10px] text-[#0F5132] font-medium mt-0.5">
+                          Khách hết nợ tại quầy
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <div className="font-mono-num text-[14px] font-bold text-[#1C1B18] mt-0.5">
-                    {formatCurrency(scopeTotalAmount)}
+
+                  {/* Quick OTA Reconciliation Action Bar */}
+                  <div className="p-2.5 rounded-xl bg-[#FFF7ED] border border-[#FED7AA] flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                    <span className="text-[#9A3412]">
+                      Kênh <strong>{rootBooking.otaChannel || 'OTA'}</strong>:{' '}
+                      {scopeIsOtaSettled
+                        ? `Đã quyết toán đủ ${formatCurrency(scopeOtaReceivable)} về tài khoản.`
+                        : `Đang chờ đối soát ${formatCurrency(scopeOtaPendingDebt)}.`}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {!scopeIsOtaSettled && (
+                        <button
+                          type="button"
+                          data-testid="payment-quick-settle-ota-btn"
+                          onClick={() => {
+                            setQuickOtaPayoutDate(today);
+                            setQuickOtaActualAmount(scopeOtaPendingDebt);
+                            setQuickOtaNote('');
+                            setShowQuickSettleOtaModal(true);
+                          }}
+                          className="h-7 px-2.5 rounded-lg bg-[#0F5132] hover:bg-[#0B3D26] text-white text-[11px] font-semibold"
+                        >
+                          Xác nhận tiền OTA về TK
+                        </button>
+                      )}
+                      {onJumpToOtaReconciliation && (
+                        <button
+                          type="button"
+                          data-testid="payment-jump-ota-btn"
+                          onClick={onJumpToOtaReconciliation}
+                          className="h-7 px-2.5 rounded-lg border border-[#FDBA74] bg-white hover:bg-[#FFFBEB] text-[#9A3412] text-[11px] font-semibold"
+                        >
+                          Mở Đối soát OTA &gt;
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
-                <div className="p-3 rounded-xl bg-white border border-[#E7E3DA]">
-                  <div className="text-[11px] text-[#8A847C]">Đã thanh toán</div>
-                  <div className="font-mono-num text-[14px] font-bold text-[#0F5132] mt-0.5">
-                    {formatCurrency(scopeTotalPaid)}
-                  </div>
-                </div>
-                <div className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E7E3DA]">
-                  <div className="text-[11px] text-[#8A847C]">Còn thiếu</div>
+              ) : (
+                <div className="grid grid-cols-3 gap-2">
                   <div
-                    className={`font-mono-num text-[14px] font-bold mt-0.5 ${scopeTotalBalance > 0 ? 'text-[#B45309]' : 'text-[#0F5132]'
-                      }`}
+                    data-testid="payment-stat-total-bill"
+                    className="p-3 rounded-xl bg-white border border-[#E7E3DA]"
                   >
-                    {formatCurrency(scopeTotalBalance)}
+                    <div className="text-[11px] text-[#8A847C]">
+                      {isMultiRoomGroup ? 'Tổng cả đoàn' : 'Tổng hóa đơn'}
+                    </div>
+                    <div className="font-mono-num text-[14px] font-bold text-[#1C1B18] mt-0.5">
+                      {formatCurrency(scopeTotalAmount)}
+                    </div>
+                  </div>
+                  <div
+                    data-testid="payment-stat-guest-paid"
+                    className="p-3 rounded-xl bg-white border border-[#E7E3DA]"
+                  >
+                    <div className="text-[11px] text-[#8A847C]">Đã thanh toán</div>
+                    <div className="font-mono-num text-[14px] font-bold text-[#0F5132] mt-0.5">
+                      {formatCurrency(scopeTotalPaid)}
+                    </div>
+                  </div>
+                  <div
+                    data-testid="payment-stat-guest-balance"
+                    className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E7E3DA]"
+                  >
+                    <div className="text-[11px] text-[#8A847C]">Còn thiếu</div>
+                    <div
+                      className={`font-mono-num text-[14px] font-bold mt-0.5 ${
+                        scopeTotalBalance > 0 ? 'text-[#B45309]' : 'text-[#0F5132]'
+                      }`}
+                    >
+                      {formatCurrency(scopeTotalBalance)}
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
 
               {/* Room selector for recording payment when multi-room group */}
               {isMultiRoomGroup && (
@@ -2331,6 +2966,505 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
           onClose={() => setReclassifyTx(null)}
         />
       )}
+
+      {/* Modal 1: Full General Booking Info Edit Modal (Requirement 4.1) */}
+      <AppModal
+        open={showGeneralModal}
+        title="Chỉnh sửa thông tin chung đơn đặt phòng"
+        description={`Mã đơn: ${headerCode}`}
+        onClose={() => setShowGeneralModal(false)}
+        onSubmit={handleSaveGeneralModal}
+        submitLabel="Lưu thay đổi"
+        saving={busy}
+        submitDisabled={!genName.trim()}
+        testId="general-booking-edit-modal"
+      >
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                Tên khách hàng / Trưởng đoàn *
+              </label>
+              <input
+                type="text"
+                required
+                data-testid="general-modal-name-input"
+                value={genName}
+                onChange={(e) => setGenName(e.target.value)}
+                className={APP_INPUT_CLASS}
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                Số điện thoại
+              </label>
+              <input
+                type="tel"
+                data-testid="general-modal-phone-input"
+                value={genPhone}
+                onChange={(e) => setGenPhone(e.target.value)}
+                placeholder="0905..."
+                className={`${APP_INPUT_CLASS} font-mono-num`}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                Email khách hàng
+              </label>
+              <input
+                type="email"
+                data-testid="general-modal-email-input"
+                value={genEmail}
+                onChange={(e) => setGenEmail(e.target.value)}
+                placeholder="guest@example.com"
+                className={APP_INPUT_CLASS}
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                Nguồn đặt phòng / Kênh OTA
+              </label>
+              <select
+                data-testid="general-modal-source-select"
+                value={genSourceId}
+                onChange={(e) => setGenSourceId(e.target.value)}
+                className={APP_SELECT_CLASS}
+              >
+                {activeBookingSources.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.kind === 'ota' ? 'OTA' : 'Trực tiếp'})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                Mã đặt phòng OTA ( nếu có )
+              </label>
+              <input
+                type="text"
+                data-testid="general-modal-ota-ref-input"
+                value={genOtaRef}
+                onChange={(e) => setGenOtaRef(e.target.value)}
+                placeholder="VD: EXP-99881234"
+                className={`${APP_INPUT_CLASS} font-mono-num`}
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                Nhãn / Tag (phân cách bằng dấu phẩy)
+              </label>
+              <input
+                type="text"
+                data-testid="general-modal-tags-input"
+                value={genTagsText}
+                onChange={(e) => setGenTagsText(e.target.value)}
+                placeholder="VD: VIP, Xuất HĐ VAT"
+                className={APP_INPUT_CLASS}
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+              Ghi chú đặt phòng
+            </label>
+            <textarea
+              rows={2}
+              data-testid="general-modal-note-input"
+              value={genNote}
+              onChange={(e) => setGenNote(e.target.value)}
+              placeholder="Nhập ghi chú đặt phòng..."
+              className="w-full p-3 rounded-xl border border-[#E5E2DC] bg-white text-[16px] sm:text-[13px] text-[#1C1B18] focus:outline-none focus:border-[#0F5132]"
+            />
+          </div>
+        </div>
+      </AppModal>
+
+      {/* Modal 2: Stay Date & Time / Extension Editor Modal (Requirement 2) */}
+      <AppModal
+        open={Boolean(stayModalTarget)}
+        title={
+          stayModalTarget
+            ? `Chỉnh sửa Ngày & Giờ lưu trú — P.${stayModalTarget.roomNumber}`
+            : 'Chỉnh sửa Ngày & Giờ lưu trú'
+        }
+        description={
+          stayModalTarget
+            ? `Đơn ${stayModalTarget.bookingCode} · Khách: ${stayModalTarget.primaryGuestName}`
+            : undefined
+        }
+        onClose={() => setStayModalTarget(null)}
+        onSubmit={handleSaveStayScheduleModal}
+        submitLabel="Lưu lịch & Cập nhật giá"
+        saving={busy}
+        submitDisabled={Boolean(stayConflictInfo)}
+        testId="stay-datetime-form-modal"
+      >
+        {stayModalTarget && (
+          <div className="space-y-3.5">
+            {stayModalTarget.bookingMode !== 'hourly' && (
+              <div className="space-y-1.5">
+                <span className="block text-[11px] font-semibold uppercase tracking-wider text-[#57534E]">
+                  Gia hạn nhanh 1 chạm
+                </span>
+                <div className="grid grid-cols-4 gap-2">
+                  {([1, 2, 7, 30] as const).map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      data-testid={`quick-extend-${n}`}
+                      onClick={() => handleQuickExtendStay(n)}
+                      className="min-h-[38px] px-2 rounded-xl border border-[#0F5132]/30 bg-[#E8F3EC] hover:bg-[#0F5132] hover:text-white text-[#0F5132] font-mono-num text-[12px] font-semibold transition-colors"
+                    >
+                      +{n} đêm
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                  Ngày nhận phòng (Check-in)
+                </label>
+                <div data-testid="stay-modal-checkin-date">
+                  <DateInputVN
+                    value={stayCheckIn}
+                    onChange={(v) => {
+                      setStayCheckIn(v);
+                      if (stayModalTarget.bookingMode !== 'hourly' && v >= stayCheckOut) {
+                        setStayCheckOut(addDays(v, 1));
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                  Giờ nhận phòng
+                </label>
+                <input
+                  type="time"
+                  data-testid="stay-modal-checkin-time"
+                  value={stayCheckInTime}
+                  onChange={(e) => setStayCheckInTime(e.target.value)}
+                  className={`${APP_INPUT_CLASS} font-mono-num`}
+                />
+              </div>
+            </div>
+
+            {stayModalTarget.bookingMode === 'hourly' ? (
+              <div>
+                <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                  Số giờ lưu trú
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={12}
+                  value={stayHourlyHours}
+                  onChange={(e) => setStayHourlyHours(Math.max(1, Number(e.target.value) || 1))}
+                  className={`${APP_INPUT_CLASS} font-mono-num`}
+                />
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                    Ngày trả phòng (Check-out)
+                  </label>
+                  <div data-testid="stay-modal-checkout-date">
+                    <DateInputVN
+                      value={stayCheckOut}
+                      min={addDays(stayCheckIn, 1)}
+                      onChange={setStayCheckOut}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                    Giờ trả phòng
+                  </label>
+                  <input
+                    type="time"
+                    data-testid="stay-modal-checkout-time"
+                    value={stayCheckOutTime}
+                    onChange={(e) => setStayCheckOutTime(e.target.value)}
+                    className={`${APP_INPUT_CLASS} font-mono-num`}
+                  />
+                </div>
+              </div>
+            )}
+
+            {stayConflictInfo ? (
+              <div
+                data-testid="stay-conflict-alert"
+                className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C] text-[12px] font-medium leading-relaxed"
+              >
+                {stayConflictInfo}
+              </div>
+            ) : (
+              <div
+                data-testid="stay-preview-summary"
+                className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E7E3DA] flex items-center justify-between text-[12px]"
+              >
+                <span className="text-[#57534E]">
+                  Thời gian mới:{' '}
+                  <strong className="font-mono-num text-[#1C1B18]">
+                    {stayModalTarget.bookingMode === 'hourly'
+                      ? `${stayHourlyHours} giờ`
+                      : `${stayPreviewMetrics.nights} đêm`}
+                  </strong>
+                </span>
+                <span className="font-mono-num font-bold text-[#0F5132]">
+                  Tiền phòng: {formatCurrency(stayPreviewMetrics.total)}
+                </span>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                Ghi chú điều chỉnh / gia hạn (tùy chọn)
+              </label>
+              <input
+                type="text"
+                value={stayReason}
+                onChange={(e) => setStayReason(e.target.value)}
+                placeholder="VD: Khách gia hạn ở thêm 1 đêm..."
+                className={APP_INPUT_CLASS}
+              />
+            </div>
+          </div>
+        )}
+      </AppModal>
+
+      {/* Modal 3: Room, RoomType & Guest Counts Edit Modal (Requirement 4.2) */}
+      <AppModal
+        open={Boolean(roomGuestsModalTarget)}
+        title={
+          roomGuestsModalTarget
+            ? `Đổi phòng / Loại phòng & Số khách — P.${roomGuestsModalTarget.roomNumber}`
+            : 'Đổi phòng & Số lượng khách'
+        }
+        onClose={() => setRoomGuestsModalTarget(null)}
+        onSubmit={handleSaveRoomAndGuestsModal}
+        submitLabel="Lưu thay đổi"
+        saving={busy}
+        testId="room-guests-edit-modal"
+      >
+        {roomGuestsModalTarget && (
+          <div className="space-y-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                  Phòng lưu trú
+                </label>
+                <select
+                  data-testid="rg-modal-room-select"
+                  value={rgRoomId}
+                  onChange={(e) => {
+                    const nextRm = activeRooms.find((r) => r.id === e.target.value);
+                    setRgRoomId(e.target.value);
+                    if (nextRm) setRgRoomTypeId(nextRm.roomTypeId);
+                  }}
+                  className={APP_SELECT_CLASS}
+                >
+                  {activeRooms.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      P.{r.roomNumber} ({r.floor} · {r.roomTypeName})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                  Loại phòng
+                </label>
+                <select
+                  data-testid="rg-modal-roomtype-select"
+                  value={rgRoomTypeId}
+                  onChange={(e) => setRgRoomTypeId(e.target.value)}
+                  className={APP_SELECT_CLASS}
+                >
+                  {roomTypes.map((rt) => (
+                    <option key={rt.id} value={rt.id}>
+                      {rt.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                  Người lớn
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  data-testid="rg-modal-adults-input"
+                  value={rgAdults}
+                  onChange={(e) => setRgAdults(Math.max(1, Number(e.target.value) || 1))}
+                  className={`${APP_INPUT_CLASS} font-mono-num`}
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                  Trẻ em
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={10}
+                  data-testid="rg-modal-children-input"
+                  value={rgChildren}
+                  onChange={(e) => setRgChildren(Math.max(0, Number(e.target.value) || 0))}
+                  className={`${APP_INPUT_CLASS} font-mono-num`}
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                  Trẻ sơ sinh
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={10}
+                  data-testid="rg-modal-infants-input"
+                  value={rgInfants}
+                  onChange={(e) => setRgInfants(Math.max(0, Number(e.target.value) || 0))}
+                  className={`${APP_INPUT_CLASS} font-mono-num`}
+                />
+              </div>
+            </div>
+
+            <label className="min-h-[42px] px-3.5 py-2.5 rounded-xl border border-[#E5E2DC] bg-[#FAF9F6] flex items-center justify-between gap-3 text-[13px] font-medium text-[#1C1B18] cursor-pointer">
+              <span>Tính lại đơn giá các đêm theo giá mặc định của hạng phòng đã chọn</span>
+              <input
+                type="checkbox"
+                checked={rgRecalcRate}
+                onChange={(e) => setRgRecalcRate(e.target.checked)}
+                className="w-4 h-4 accent-[#0F5132]"
+              />
+            </label>
+          </div>
+        )}
+      </AppModal>
+
+      {/* Modal 4: Edit Existing Service Item Modal */}
+      <AppModal
+        open={Boolean(editingServiceItem)}
+        title="Chỉnh sửa dịch vụ phòng"
+        onClose={() => setEditingServiceItem(null)}
+        onSubmit={handleSaveEditedServiceItem}
+        submitLabel="Lưu thay đổi"
+        saving={busy}
+        submitDisabled={!editingServiceItem?.name.trim()}
+        testId="service-item-edit-modal"
+      >
+        {editingServiceItem && (
+          <div className="space-y-3">
+            <div>
+              <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                Tên dịch vụ *
+              </label>
+              <input
+                type="text"
+                required
+                value={editingServiceItem.name}
+                onChange={(e) =>
+                  setEditingServiceItem({ ...editingServiceItem, name: e.target.value })
+                }
+                className={APP_INPUT_CLASS}
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                  Số lượng
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={editingServiceItem.quantity}
+                  onChange={(e) =>
+                    setEditingServiceItem({
+                      ...editingServiceItem,
+                      quantity: Math.max(1, Number(e.target.value) || 1),
+                    })
+                  }
+                  className={`${APP_INPUT_CLASS} font-mono-num`}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                  Đơn giá (VNĐ)
+                </label>
+                <CurrencyInput
+                  value={editingServiceItem.unitPrice}
+                  onChange={(val) =>
+                    setEditingServiceItem({ ...editingServiceItem, unitPrice: val })
+                  }
+                />
+              </div>
+            </div>
+          </div>
+        )}
+      </AppModal>
+
+      {/* Modal 5: Quick Settle OTA Receivable Modal */}
+      <AppModal
+        open={showQuickSettleOtaModal}
+        title="Xác nhận quyết toán Công nợ OTA về tài khoản"
+        description={`Đơn ${headerCode} (${rootBooking.otaChannel || 'OTA'}) · Công nợ OTA chờ thu: ${formatCurrency(
+          scopeOtaPendingDebt
+        )}`}
+        onClose={() => setShowQuickSettleOtaModal(false)}
+        onSubmit={handleQuickSettleOtaDebt}
+        submitLabel="Xác nhận tiền đã về TK"
+        saving={busy}
+        testId="quick-settle-ota-modal"
+      >
+        <div className="space-y-3">
+          <div>
+            <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+              Ngày tiền về tài khoản
+            </label>
+            <DateInputVN value={quickOtaPayoutDate} onChange={setQuickOtaPayoutDate} />
+          </div>
+          <div>
+            <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+              Số tiền thực nhận từ kênh OTA (VNĐ)
+            </label>
+            <CurrencyInput
+              value={quickOtaActualAmount}
+              onChange={setQuickOtaActualAmount}
+            />
+          </div>
+          <div>
+            <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+              Ghi chú đối soát (tùy chọn)
+            </label>
+            <input
+              type="text"
+              value={quickOtaNote}
+              onChange={(e) => setQuickOtaNote(e.target.value)}
+              placeholder="VD: Đã nhận chuyển khoản lô quyết toán Expedia..."
+              className={APP_INPUT_CLASS}
+            />
+          </div>
+        </div>
+      </AppModal>
     </div>
   );
 };
