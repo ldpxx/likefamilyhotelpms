@@ -22,13 +22,18 @@ import {
   type UpdateData,
 } from 'firebase/firestore';
 import { auth, db, getStaffCreatorAuth, usernameToInternalEmail } from './firebase';
-import { recordTransactionToMonthlySummary } from './monthlySummaries';
 import {
+  recordRoomRevenueDeltaToMonthlySummary,
+  recordTransactionToMonthlySummary,
+} from './monthlySummaries';
+import {
+  applyDeltaOccupancyPlanInBatch,
   applyOccupancyPlanInTransaction,
   buildBookingOccupancyInterval,
   buildMaintenanceOccupancyInterval,
   DEFAULT_CLEANING_BUFFER_MINUTES,
   getAffectedOccupancyDates,
+  prepareDeltaOccupancyPlan,
   prepareOccupancyPlanInTransaction,
   type OccupancyReservationRequest,
 } from './occupancyService';
@@ -97,7 +102,27 @@ function stripUndefined<T>(val: T): T {
   return val;
 }
 
-export async function writeAuditLog(params: {
+export const SPARK_QUOTA_FRIENDLY_MESSAGE =
+  'Hệ thống đã chạm giới hạn lượt đọc/ghi miễn phí trong ngày của Firebase Spark (tự động reset lúc 14:00 chiều). Vui lòng thử lại sau 14:00 hoặc kiểm tra Firebase Usage.';
+
+export function isFirebaseQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = String((err as { code?: unknown }).code || '').toLowerCase();
+  const msg = String((err as { message?: unknown }).message || '').toLowerCase();
+  return (
+    code.includes('resource-exhausted') ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('quota exceeded')
+  );
+}
+
+export function formatFirestoreErrorMessage(err: unknown, fallback: string): string {
+  if (isFirebaseQuotaError(err)) return SPARK_QUOTA_FRIENDLY_MESSAGE;
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
+
+export function buildAuditLogEntry(params: {
   actionType: string;
   targetId: string;
   targetLabel: string;
@@ -106,9 +131,9 @@ export async function writeAuditLog(params: {
   relatedTransactionIds?: string[];
   reason: string;
   actor: ActorInfo;
-}): Promise<void> {
+}): AuditLog {
   const id = generateId('log');
-  const log: AuditLog = {
+  return {
     id,
     actionType: params.actionType,
     targetId: params.targetId,
@@ -125,7 +150,20 @@ export async function writeAuditLog(params: {
     performedByName: params.actor.name,
     timestamp: new Date().toISOString(),
   };
-  await setDoc(doc(db, 'audit_logs', id), log);
+}
+
+export async function writeAuditLog(params: {
+  actionType: string;
+  targetId: string;
+  targetLabel: string;
+  previousState?: Record<string, unknown> | null;
+  newState?: Record<string, unknown> | null;
+  relatedTransactionIds?: string[];
+  reason: string;
+  actor: ActorInfo;
+}): Promise<void> {
+  const log = buildAuditLogEntry(params);
+  await setDoc(doc(db, 'audit_logs', log.id), log);
 }
 
 /**
@@ -1564,104 +1602,32 @@ export async function updateBookingStaySchedule(params: {
   const refundMethod: PaymentMethod =
     params.refundMethod === 'bank_transfer' ? 'bank_transfer' : 'cash';
 
-  if (booking.status === 'reserved' || booking.status === 'in_house') {
-    const oldIv = buildBookingOccupancyInterval(
-      booking,
-      booking.checkInTime || '14:00',
-      booking.checkOutTime || '12:00',
-      DEFAULT_CLEANING_BUFFER_MINUTES,
-      now
-    );
-    const oldDates = getAffectedOccupancyDates(
-      oldIv.startAt,
-      oldIv.endAt,
-      oldIv.bufferMinutes
-    );
-    const newIv = buildBookingOccupancyInterval(
-      {
-        ...booking,
-        checkIn,
-        checkOut: isHourly ? checkIn : checkOut,
-        checkInTime,
-        checkOutTime,
-        hourlyHours: nextHourlyHours,
-      },
-      checkInTime || '14:00',
-      checkOutTime || '12:00',
-      DEFAULT_CLEANING_BUFFER_MINUTES,
-      now
-    );
-
-    await runTransaction(db, async (tx) => {
-      const occPlan = await prepareOccupancyPlanInTransaction(tx, db, {
-        release: [{ roomId: booking.roomId, id: booking.id, dates: oldDates }],
-        reserve: [
-          {
-            roomId: booking.roomId,
-            roomNumber: booking.roomNumber,
-            interval: newIv,
-          },
-        ],
-      });
-      applyOccupancyPlanInTransaction(tx, db, occPlan);
-      tx.update(doc(db, 'bookings', booking.id), bookingUpdates);
-
-      if (refundAmt > 0) {
-        const refundTxId = generateId('tx');
-        const refundTx: Transaction = stripUndefined({
-          id: refundTxId,
-          bookingId: booking.id,
-          bookingCode: booking.bookingCode,
-          roomNumber: booking.roomNumber,
-          groupId: booking.groupId || null,
-          type: 'refund',
-          direction: 'out',
-          category: 'Hoàn tiền thừa do trả phòng sớm / giảm ngày lưu trú',
-          amount: refundAmt,
-          method: refundMethod,
-          date: today,
-          status: 'active',
-          createdAt: now,
-          createdByUid: actor.uid,
-          createdByName: actor.name,
-          note:
-            params.reason ||
-            `Hoàn tiền thừa P.${booking.roomNumber} (${booking.checkIn}→${booking.checkOut} đổi thành ${checkIn}→${checkOut})`,
-        });
-        tx.set(doc(db, 'transactions', refundTxId), refundTx);
-      }
+  let refundTx: Transaction | null = null;
+  if (refundAmt > 0) {
+    const refundTxId = generateId('tx');
+    refundTx = stripUndefined({
+      id: refundTxId,
+      bookingId: booking.id,
+      bookingCode: booking.bookingCode,
+      roomNumber: booking.roomNumber,
+      groupId: booking.groupId || null,
+      type: 'refund',
+      direction: 'out',
+      category: 'Hoàn tiền thừa do trả phòng sớm / giảm ngày lưu trú',
+      amount: refundAmt,
+      method: refundMethod,
+      date: today,
+      status: 'active',
+      createdAt: now,
+      createdByUid: actor.uid,
+      createdByName: actor.name,
+      note:
+        params.reason ||
+        `Hoàn tiền thừa P.${booking.roomNumber} (${booking.checkIn}→${booking.checkOut} đổi thành ${checkIn}→${checkOut})`,
     });
-  } else {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'bookings', booking.id), bookingUpdates);
-    if (refundAmt > 0) {
-      const refundTxId = generateId('tx');
-      const refundTx: Transaction = stripUndefined({
-        id: refundTxId,
-        bookingId: booking.id,
-        bookingCode: booking.bookingCode,
-        roomNumber: booking.roomNumber,
-        groupId: booking.groupId || null,
-        type: 'refund',
-        direction: 'out',
-        category: 'Hoàn tiền thừa do trả phòng sớm / giảm ngày lưu trú',
-        amount: refundAmt,
-        method: refundMethod,
-        date: today,
-        status: 'active',
-        createdAt: now,
-        createdByUid: actor.uid,
-        createdByName: actor.name,
-        note:
-          params.reason ||
-          `Hoàn tiền thừa P.${booking.roomNumber} (${booking.checkIn}→${booking.checkOut} đổi thành ${checkIn}→${checkOut})`,
-      });
-      batch.set(doc(db, 'transactions', refundTxId), refundTx);
-    }
-    await batch.commit();
   }
 
-  await writeAuditLog({
+  const auditLog = buildAuditLogEntry({
     actionType: 'update_stay_schedule',
     targetId: booking.id,
     targetLabel: `${booking.bookingCode} (P.${booking.roomNumber})`,
@@ -1681,6 +1647,7 @@ export async function updateBookingStaySchedule(params: {
       refundedOverpaidAmount: refundAmt,
       dailyRates: resolvedDailyRates.map((r) => `${r.date}:${r.rate}`),
     },
+    relatedTransactionIds: refundTx ? [refundTx.id] : [],
     reason:
       params.reason ||
       `Điều chỉnh ngày/giờ (${booking.checkIn}→${booking.checkOut} sang ${checkIn}→${checkOut}) · ${
@@ -1688,6 +1655,69 @@ export async function updateBookingStaySchedule(params: {
       }`,
     actor,
   });
+
+  try {
+    const batch = writeBatch(db);
+    if (booking.status === 'reserved' || booking.status === 'in_house') {
+      const oldIv = buildBookingOccupancyInterval(
+        booking,
+        booking.checkInTime || '14:00',
+        booking.checkOutTime || '12:00',
+        DEFAULT_CLEANING_BUFFER_MINUTES,
+        now
+      );
+      const newIv = buildBookingOccupancyInterval(
+        {
+          ...booking,
+          checkIn,
+          checkOut: isHourly ? checkIn : checkOut,
+          checkInTime,
+          checkOutTime,
+          hourlyHours: nextHourlyHours,
+        },
+        checkInTime || '14:00',
+        checkOutTime || '12:00',
+        DEFAULT_CLEANING_BUFFER_MINUTES,
+        now
+      );
+      const occPlan = await prepareDeltaOccupancyPlan(db, {
+        roomId: booking.roomId,
+        roomNumber: booking.roomNumber,
+        oldInterval: oldIv,
+        newInterval: newIv,
+      });
+      applyDeltaOccupancyPlanInBatch(batch, db, occPlan);
+    }
+
+    batch.update(doc(db, 'bookings', booking.id), bookingUpdates);
+    if (refundTx) {
+      batch.set(doc(db, 'transactions', refundTx.id), refundTx);
+    }
+    batch.set(doc(db, 'audit_logs', auditLog.id), auditLog);
+    await batch.commit();
+  } catch (err) {
+    if (isFirebaseQuotaError(err)) {
+      throw new Error(SPARK_QUOTA_FRIENDLY_MESSAGE);
+    }
+    throw err;
+  }
+
+  // Incremental open-period monthly_summaries update (no collection scan)
+  if (refundTx) {
+    await recordTransactionToMonthlySummary({
+      txRecord: refundTx,
+      accountingLockDate,
+    });
+  }
+  if (booking.status === 'in_house' || booking.status === 'checked_out') {
+    await recordRoomRevenueDeltaToMonthlySummary({
+      bookingId: booking.id,
+      oldDailyRates: booking.dailyRates || [],
+      newDailyRates: resolvedDailyRates,
+      accountingLockDate,
+      eventTag: now.replace(/[^0-9]/g, ''),
+    });
+  }
 }
 
 export async function updateBookingGeneralInfo(params: {

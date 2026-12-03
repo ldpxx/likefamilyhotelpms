@@ -7,6 +7,16 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.2] - 04/12/2026 (Tối ưu Reads/Writes `updateBookingStaySchedule` & Delta Occupancy)
+
+### Changed
+- `src/lib/occupancyService.ts`: bổ sung `prepareDeltaOccupancyPlan` & `applyDeltaOccupancyPlanInBatch` chỉ đọc/ghi các ngày `room_occupancy` chênh lệch/biên thay đổi (bỏ qua toàn bộ ngày nội bộ không đổi).
+- `src/lib/pmsActions.ts`, `src/lib/monthlySummaries.ts` & `src/components/BookingDetailModal.tsx`:
+  - Gom `bookings`, delta `room_occupancy`, `transactions` (nếu có) và `audit_logs` (`buildAuditLogEntry`) vào **1 `writeBatch` duy nhất** trong `updateBookingStaySchedule`.
+  - Bổ sung `recordRoomRevenueDeltaToMonthlySummary` chỉ cập nhật tăng dần `monthly_summaries` cho các tháng mở sổ có biến động doanh thu (`0` quét collection); bỏ qua đọc lại `transactions` khi không phát sinh hoàn tiền.
+  - Bổ sung `SPARK_QUOTA_FRIENDLY_MESSAGE`, `isFirebaseQuotaError` và `formatFirestoreErrorMessage` bắt lỗi `resource-exhausted` / `Quota exceeded`.
+- `scripts/bench_stay_schedule_emulator.mjs`: đo thực tế gia hạn `LIK00822` (`30 → 61` đêm) trên Emulator — giảm từ **`64 Reads / 64 Writes` (`128 ops`)** xuống **`35 Reads / 36 Writes` (`71 ops`)**, `30` ngày cũ `0` reads/writes, `ALL_STAY_PERF_BENCHMARKS_PASSED`. Đã deploy Production (`https://likefamilypms.web.app`).
+
 ## [2.2.2] - 03/12/2026 (Thanh toán 1 lần Cả đoàn & Phân bổ nội bộ 0đ hoàn tiền)
 
 ### Added

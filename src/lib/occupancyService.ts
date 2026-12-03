@@ -1,10 +1,12 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   writeBatch,
   type Firestore,
   type Transaction as FirestoreTransaction,
+  type WriteBatch,
 } from 'firebase/firestore';
 import type {
   Booking,
@@ -249,6 +251,149 @@ export function applyOccupancyPlanInTransaction(
 ): void {
   for (const w of plan.writes) {
     tx.set(doc(db, OCCUPANCY_COLLECTION, w.docId), w.data);
+  }
+}
+
+export interface DeltaOccupancyPlan extends OccupancyTransactionPlan {
+  readsCount: number;
+  deltaDatesCount: number;
+  unchangedDatesCount: number;
+}
+
+/**
+ * Delta Occupancy Planner for stay extensions/shortenings on the same room:
+ * Reads and writes ONLY added, removed, or boundary-changed dates — skipping
+ * unchanged interior stay dates completely (0 reads, 0 writes).
+ */
+export async function prepareDeltaOccupancyPlan(
+  db: Firestore,
+  params: {
+    roomId: string;
+    roomNumber?: string;
+    oldInterval: OccupancyInterval;
+    newInterval: OccupancyInterval;
+  }
+): Promise<DeltaOccupancyPlan> {
+  const { roomId, roomNumber, oldInterval, newInterval } = params;
+  const oldDates = getAffectedOccupancyDates(
+    oldInterval.startAt,
+    oldInterval.endAt,
+    oldInterval.bufferMinutes
+  );
+  const newDates = getAffectedOccupancyDates(
+    newInterval.startAt,
+    newInterval.endAt,
+    newInterval.bufferMinutes
+  );
+
+  if (
+    oldInterval.startAt === newInterval.startAt &&
+    oldInterval.endAt === newInterval.endAt &&
+    oldInterval.bufferMinutes === newInterval.bufferMinutes
+  ) {
+    return {
+      writes: [],
+      readsCount: 0,
+      deltaDatesCount: 0,
+      unchangedDatesCount: newDates.length,
+    };
+  }
+
+  const oldSet = new Set(oldDates);
+  const newSet = new Set(newDates);
+  const deltaSet = new Set<string>();
+
+  for (const d of oldDates) {
+    if (!newSet.has(d)) deltaSet.add(d);
+  }
+  for (const d of newDates) {
+    if (!oldSet.has(d)) deltaSet.add(d);
+  }
+
+  // Boundary dates within the intersection whose start/end time changed
+  if (oldInterval.startAt !== newInterval.startAt) {
+    if (oldDates[0] && newSet.has(oldDates[0])) deltaSet.add(oldDates[0]);
+    if (newDates[0] && oldSet.has(newDates[0])) deltaSet.add(newDates[0]);
+  }
+  if (
+    oldInterval.endAt !== newInterval.endAt ||
+    oldInterval.bufferMinutes !== newInterval.bufferMinutes
+  ) {
+    const oldLast = oldDates[oldDates.length - 1];
+    const newLast = newDates[newDates.length - 1];
+    if (oldLast && newSet.has(oldLast)) deltaSet.add(oldLast);
+    if (newLast && oldSet.has(newLast)) deltaSet.add(newLast);
+  }
+
+  const deltaDates = Array.from(deltaSet).sort();
+  if (deltaDates.length === 0) {
+    return {
+      writes: [],
+      readsCount: 0,
+      deltaDatesCount: 0,
+      unchangedDatesCount: newDates.length,
+    };
+  }
+
+  const snapshots = await Promise.all(
+    deltaDates.map((d) => getDoc(doc(db, OCCUPANCY_COLLECTION, getOccupancyDocId(roomId, d))))
+  );
+
+  const nowISO = new Date().toISOString();
+  const writes: Array<{ docId: string; data: OccupancyDayDoc }> = [];
+
+  for (let i = 0; i < deltaDates.length; i++) {
+    const d = deltaDates[i];
+    const snap = snapshots[i];
+    const raw = snap.exists() ? (snap.data() as Partial<OccupancyDayDoc>) : null;
+    const existing = Array.isArray(raw?.intervals)
+      ? raw!.intervals.filter(
+          (iv) => iv && iv.status === 'active' && iv.id !== oldInterval.id && iv.id !== newInterval.id
+        )
+      : [];
+
+    if (newSet.has(d)) {
+      const conflict = existing.find((iv) => doOccupancyIntervalsConflict(iv, newInterval));
+      if (conflict) {
+        const roomLabel = roomNumber ? `P.${roomNumber}` : roomId;
+        const kindLabel = conflict.kind === 'maintenance' ? 'lịch bảo trì' : 'đơn đặt phòng khác';
+        throw new Error(
+          `OCCUPANCY_CONFLICT: ${roomLabel} ngày ${d} bị trùng với ${kindLabel} (${conflict.id}, gồm đệm dọn phòng ${Math.max(
+            conflict.bufferMinutes,
+            newInterval.bufferMinutes
+          )} phút). Vui lòng chọn phòng hoặc khung giờ khác.`
+        );
+      }
+      existing.push(newInterval);
+    }
+
+    writes.push({
+      docId: getOccupancyDocId(roomId, d),
+      data: {
+        roomId,
+        date: d,
+        intervals: existing,
+        updatedAt: nowISO,
+      },
+    });
+  }
+
+  const allUniqueCount = new Set([...oldDates, ...newDates]).size;
+  return {
+    writes,
+    readsCount: deltaDates.length,
+    deltaDatesCount: deltaDates.length,
+    unchangedDatesCount: Math.max(0, allUniqueCount - deltaDates.length),
+  };
+}
+
+export function applyDeltaOccupancyPlanInBatch(
+  batch: WriteBatch,
+  db: Firestore,
+  plan: OccupancyTransactionPlan
+): void {
+  for (const w of plan.writes) {
+    batch.set(doc(db, OCCUPANCY_COLLECTION, w.docId), w.data);
   }
 }
 

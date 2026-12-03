@@ -348,6 +348,51 @@ export async function recordOtaAdjustmentToMonthlySummary(params: {
   }
 }
 
+export async function recordRoomRevenueDeltaToMonthlySummary(params: {
+  bookingId: string;
+  oldDailyRates: Array<{ date: string; rate: number }>;
+  newDailyRates: Array<{ date: string; rate: number }>;
+  accountingLockDate?: string | null;
+  eventTag: string;
+}): Promise<string[]> {
+  const monthTotals = new Map<string, { oldSum: number; newSum: number }>();
+  for (const r of params.oldDailyRates) {
+    const m = r.date?.slice(0, 7);
+    if (!m) continue;
+    const cur = monthTotals.get(m) || { oldSum: 0, newSum: 0 };
+    cur.oldSum += Math.round(r.rate || 0);
+    monthTotals.set(m, cur);
+  }
+  for (const r of params.newDailyRates) {
+    const m = r.date?.slice(0, 7);
+    if (!m) continue;
+    const cur = monthTotals.get(m) || { oldSum: 0, newSum: 0 };
+    cur.newSum += Math.round(r.rate || 0);
+    monthTotals.set(m, cur);
+  }
+
+  const updatedMonths: string[] = [];
+  for (const [month, { oldSum, newSum }] of monthTotals.entries()) {
+    const diff = newSum - oldSum;
+    if (diff === 0) continue;
+    const businessDate = `${month}-28`;
+    if (params.accountingLockDate && businessDate <= params.accountingLockDate) continue;
+    try {
+      const res = await applyMonthlySummaryDelta({
+        eventKey: `stay_rev_${params.bookingId}_${month}_${params.eventTag}`,
+        eventType: 'stay_schedule_room_delta',
+        businessDate,
+        accountingLockDate: params.accountingLockDate,
+        delta: { revenue: { room: diff } },
+      });
+      if (res.applied) updatedMonths.push(month);
+    } catch (err) {
+      console.warn('[monthlySummaries] Non-blocking stay room delta update failed:', err);
+    }
+  }
+  return updatedMonths;
+}
+
 export async function recordCancelledFeeToMonthlySummary(params: {
   bookingId: string;
   businessDate: string;

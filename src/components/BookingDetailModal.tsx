@@ -69,6 +69,7 @@ import {
   checkOutBooking,
   consolidateRoomIntoTarget,
   createOtaPayoutBatch,
+  formatFirestoreErrorMessage,
   mergeBookingsIntoGroup,
   rebalanceGroupPayments,
   recordGroupTransaction,
@@ -361,9 +362,16 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
     if (!siblingIdsKey) return;
     void loadTransactionsForBookings(siblingIdsKey.split(','));
   }, [siblingIdsKey, loadTransactionsForBookings]);
-  const syncCurrentScopeBookings = async (extraIds: string[] = []) => {
+  const syncCurrentScopeBookings = async (
+    extraIds: string[] = [],
+    options?: { skipTransactions?: boolean }
+  ) => {
     const ids = Array.from(new Set([...Array.from(siblingIdSet), ...extraIds].filter(Boolean)));
     if (ids.length === 0) return;
+    if (options?.skipTransactions) {
+      await refreshBookingsByIds(ids);
+      return;
+    }
     await Promise.all([refreshBookingsByIds(ids), loadTransactionsForBookings(ids)]);
   };
   const siblingCodeSet = useMemo(() => new Set(groupSiblings.map((b) => b.bookingCode)), [groupSiblings]);
@@ -689,7 +697,10 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
         reason: payload.reason,
         actor,
       });
-      await syncCurrentScopeBookings([payload.booking.id]);
+      const hasRefundTx = Boolean(payload.autoRefundOverpaid && payload.overpaidRefundAmount > 0);
+      await syncCurrentScopeBookings([payload.booking.id], {
+        skipTransactions: !hasRefundTx,
+      });
       notify(
         `Đã cập nhật lịch & giá P.${payload.booking.roomNumber} (${formatShortDate(
           payload.checkIn
@@ -703,7 +714,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
       setStayModalTarget(null);
     } catch (err) {
       notify(
-        err instanceof Error ? err.message : 'Lỗi cập nhật ngày & giá lưu trú',
+        formatFirestoreErrorMessage(err, 'Lỗi cập nhật ngày & giá lưu trú'),
         'error'
       );
     } finally {
@@ -2622,11 +2633,10 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                       type="button"
                       data-testid="pay-scope-group-btn"
                       onClick={() => setPayScope('group')}
-                      className={`min-h-[34px] px-2.5 rounded-lg text-[12px] font-mono-num font-semibold ${
-                        payScope === 'group'
-                          ? 'bg-[#0F5132] text-white'
-                          : 'bg-[#FAF9F6] text-[#57534E] border border-[#E7E3DA]'
-                      }`}
+                      className={`min-h-[34px] px-2.5 rounded-lg text-[12px] font-mono-num font-semibold ${payScope === 'group'
+                        ? 'bg-[#0F5132] text-white'
+                        : 'bg-[#FAF9F6] text-[#57534E] border border-[#E7E3DA]'
+                        }`}
                     >
                       Cả đoàn ({formatCurrency(scopeTotalBalance)})
                     </button>
@@ -2649,13 +2659,12 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                             setPayScope('room');
                             setSelectedRoomId(rb.id);
                           }}
-                          className={`min-h-[34px] px-2.5 rounded-lg text-[12px] font-mono-num font-semibold ${
-                            isSelected
-                              ? 'bg-[#0F5132] text-white'
-                              : isOverpaid
-                                ? 'bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]'
-                                : 'bg-[#FAF9F6] text-[#57534E] border border-[#E7E3DA]'
-                          }`}
+                          className={`min-h-[34px] px-2.5 rounded-lg text-[12px] font-mono-num font-semibold ${isSelected
+                            ? 'bg-[#0F5132] text-white'
+                            : isOverpaid
+                              ? 'bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]'
+                              : 'bg-[#FAF9F6] text-[#57534E] border border-[#E7E3DA]'
+                            }`}
                         >
                           {label}
                         </button>
