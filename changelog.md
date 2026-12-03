@@ -7,6 +7,14 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.2] - 03/12/2026 (Nâng cấp In biểu mẫu `PrintableFormModal.tsx` cho Đơn khách đoàn nhiều phòng)
+
+### Added
+- `src/components/PrintableFormModal.tsx`:
+  - Bổ sung cột **Tùy chọn phiếu** bên phải với mục **Phạm vi** (`Tất cả phòng` mặc định cho đơn đoàn, và `Phòng lẻ` cho phép chọn 1 hoặc nhiều phòng với *Chọn tất cả* / *Bỏ chọn*, khóa nút In/Tải ảnh khi chưa chọn phòng nào) áp dụng đồng bộ cho cả 3 biểu mẫu (**Phiếu thanh toán**, **Xác nhận đặt phòng**, **Đăng ký nhận phòng**).
+  - Tự động gọi `loadTransactionsForBookings` cho toàn bộ `siblingBookings` để bảo đảm đủ lịch sử thanh toán; gộp `min(checkIn) → max(checkOut)`, tổng số khách, bảng chi tiết từng phòng + dịch vụ/phụ thu và tổng kết công nợ đoàn chính xác `0đ` lệch (`16.480.128đ` cả đoàn 4 phòng `LIK00848`, `8.330.044đ` khi chọn 2 phòng).
+- `scripts/qa_printable_group_emulator.mjs`: kiểm thử Playwright Desktop `1440×900` & Mobile `390×844` trên Emulator (`ALL_PRINTABLE_GROUP_TESTS_PASSED`, `0` lỗi console, `0px` tràn ngang).
+
 ## [2.2.2] - 03/12/2026 (Sửa lỗi Mở lại từng phòng / nhiều phòng trong đơn đoàn & Đồng bộ tức thì Timeline / Chi tiết đơn)
 
 ### Fixed
