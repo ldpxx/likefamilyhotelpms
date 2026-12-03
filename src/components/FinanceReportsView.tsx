@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { collection, doc, orderBy, query, setDoc, where } from 'firebase/firestore';
+import { collection, doc, getDocs, orderBy, query, setDoc, where } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { useFirestoreCursorPagination } from '../hooks/useFirestoreCursorPagination';
 import { ServerCursorPaginationBar } from './PaginationBar';
+import { rebuildMonthsBatch } from '../lib/monthlySummaries';
 import {
   Bar,
   BarChart,
@@ -15,7 +16,7 @@ import {
 import { ArrowRightLeft, Download, Lock, Plus, RotateCcw, Search, Wallet } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { usePms } from '../context/PmsContext';
-import type { PaymentMethod, ShiftHandover, Transaction } from '../types/pms';
+import type { MonthlySummary, PaymentMethod, ShiftHandover, Transaction } from '../types/pms';
 import {
   addDays,
   diffDays,
@@ -150,6 +151,60 @@ export const FinanceReportsView: React.FC = () => {
         .reduce((s, b) => s + (b.pendingDepositAmount || 0), 0),
     [bookings]
   );
+
+  const [monthlySummariesMap, setMonthlySummariesMap] = useState<Record<string, MonthlySummary>>({});
+  const [rebuildingSummaries, setRebuildingSummaries] = useState(false);
+
+  useEffect(() => {
+    if (subTab !== 'monthly') return;
+    let cancelled = false;
+    const curToday = todayISO();
+    const curY = Number(curToday.slice(0, 4));
+    const curM = Number(curToday.slice(5, 7));
+    const oldestDt = new Date(curY, curM - 12, 1);
+    const oldestYm = `${oldestDt.getFullYear()}-${String(oldestDt.getMonth() + 1).padStart(2, '0')}`;
+    getDocs(query(collection(db, 'monthly_summaries'), where('month', '>=', oldestYm)))
+      .then((snap) => {
+        if (cancelled) return;
+        const map: Record<string, MonthlySummary> = {};
+        for (const d of snap.docs) {
+          const data = d.data() as MonthlySummary;
+          map[data.month || d.id] = data;
+        }
+        setMonthlySummariesMap(map);
+      })
+      .catch((err) => {
+        console.warn('[FinanceReportsView] Failed to load monthly_summaries:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [subTab]);
+
+  const handleRebuild12Months = async () => {
+    setRebuildingSummaries(true);
+    try {
+      const curToday = todayISO();
+      const curY = Number(curToday.slice(0, 4));
+      const curM = Number(curToday.slice(5, 7));
+      const months: string[] = [];
+      for (let offset = 0; offset < 12; offset += 1) {
+        const dt = new Date(curY, curM - 1 - offset, 1);
+        months.push(`${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`);
+      }
+      const rebuilt = await rebuildMonthsBatch(months, actor.name, { roomCount: rooms.length });
+      const nextMap: Record<string, MonthlySummary> = { ...monthlySummariesMap };
+      for (const s of rebuilt) {
+        nextMap[s.month] = s;
+      }
+      setMonthlySummariesMap(nextMap);
+      notify('Đã đối soát & tái tạo 12 tháng vào monthly_summaries (khớp 100% revenueMetrics)');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Lỗi đối soát monthly_summaries', 'error');
+    } finally {
+      setRebuildingSummaries(false);
+    }
+  };
 
   // Set of original txIds that already have an immutable reversal entry
   const reversedOriginalIds = useMemo(() => {
@@ -431,14 +486,17 @@ export const FinanceReportsView: React.FC = () => {
     });
   }, [roomTypes, rooms, bookings, transactions, fromDate, toDate, sourceFilter]);
 
-  // 12-Month Trailing P&L Matrix — Single Source of Truth via getRoomRevenueInRange()
+  // 12-Month Trailing P&L Matrix — Reads pre-aggregated `monthly_summaries/{YYYY-MM}` (~12 reads)
+  // with seamless fallback to `getRoomRevenueInRange()` for unbuilt months.
   const monthlyReport = useMemo(() => {
-    const curY = Number(today.slice(0, 4));
-    const curM = Number(today.slice(5, 7));
+    const curToday = todayISO();
+    const curY = Number(curToday.slice(0, 4));
+    const curM = Number(curToday.slice(5, 7));
     const rows: Array<{
       ym: string;
       label: string;
       isCurrent: boolean;
+      summaryStatus: 'reconciled' | 'incremental' | 'live';
       bookingCount: number;
       soldNights: number;
       roomRev: number;
@@ -456,6 +514,34 @@ export const FinanceReportsView: React.FC = () => {
       const y = dt.getFullYear();
       const m = dt.getMonth() + 1;
       const ym = `${y}-${String(m).padStart(2, '0')}`;
+      const pre = monthlySummariesMap[ym];
+
+      if (pre) {
+        const svcAndCancel =
+          (pre.revenue.servicesByGroup?.food || 0) +
+          (pre.revenue.servicesByGroup?.drink || 0) +
+          (pre.revenue.servicesByGroup?.service || 0) +
+          (pre.revenue.servicesByGroup?.surcharge || 0) +
+          (pre.revenue.cancellationFees || 0);
+        rows.push({
+          ym,
+          label: `${String(m).padStart(2, '0')}/${y}`,
+          isCurrent: offset === 0,
+          summaryStatus: pre.reconciliation?.status || 'reconciled',
+          bookingCount: pre.reconciliation?.sourceBookingCount || 0,
+          soldNights: pre.occupancy?.soldNights || 0,
+          roomRev: pre.revenue?.room || 0,
+          serviceRev: svcAndCancel,
+          totalRev: pre.revenue?.total || 0,
+          expense: pre.expenses?.total || 0,
+          profit: (pre.revenue?.total || 0) - (pre.expenses?.total || 0),
+          occPct: pre.occupancy?.occupancyRate || 0,
+          adr: pre.occupancy?.adr || 0,
+          revPar: pre.occupancy?.revpar || 0,
+        });
+        continue;
+      }
+
       const daysInMonth = new Date(y, m, 0).getDate();
       const mStart = `${ym}-01`;
       const mEnd = `${ym}-${String(daysInMonth).padStart(2, '0')}`;
@@ -477,6 +563,7 @@ export const FinanceReportsView: React.FC = () => {
         ym,
         label: `${String(m).padStart(2, '0')}/${y}`,
         isCurrent: offset === 0,
+        summaryStatus: 'live',
         bookingCount: mRev.eligibleBookings.length,
         soldNights: mRev.soldNights,
         roomRev: mRev.roomRev,
@@ -490,7 +577,7 @@ export const FinanceReportsView: React.FC = () => {
       });
     }
     return rows;
-  }, [bookings, transactions, rooms.length, today]);
+  }, [bookings, transactions, rooms.length, today, monthlySummariesMap]);
 
   const handleExportMonthlyExcel = () => {
     const data = monthlyReport.map((r) => ({
@@ -1059,14 +1146,28 @@ export const FinanceReportsView: React.FC = () => {
                   %
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={handleExportMonthlyExcel}
-                className="h-9 px-3 rounded-lg bg-[#0F5132] hover:bg-[#0B3D26] text-white text-[12px] font-medium inline-flex items-center gap-1.5"
-              >
-                <Download className="w-3.5 h-3.5" strokeWidth={1.5} />
-                Excel
-              </button>
+              <div className="flex items-center gap-1.5">
+                {canViewProfit && (
+                  <button
+                    type="button"
+                    disabled={rebuildingSummaries}
+                    onClick={handleRebuild12Months}
+                    className="h-9 px-2.5 rounded-lg border border-[#D4CFC4] bg-white hover:bg-[#FAF9F6] text-[#1C1B18] text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+                    title="Đối soát & tái tạo bảng tổng hợp tháng (monthly_summaries)"
+                  >
+                    <RotateCcw className={`w-3.5 h-3.5 ${rebuildingSummaries ? 'animate-spin' : ''}`} strokeWidth={1.5} />
+                    {rebuildingSummaries ? 'Đang đối soát...' : 'Đối soát'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleExportMonthlyExcel}
+                  className="h-9 px-3 rounded-lg bg-[#0F5132] hover:bg-[#0B3D26] text-white text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  Excel
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1095,6 +1196,16 @@ export const FinanceReportsView: React.FC = () => {
                       {r.isCurrent && (
                         <span className="ml-1.5 px-1.5 py-0.5 rounded bg-[#FFFBEB] text-[#B45309] font-sans text-[10px] font-medium">
                           Tạm tính
+                        </span>
+                      )}
+                      {r.summaryStatus === 'reconciled' && (
+                        <span className="ml-1.5 px-1.5 py-0.5 rounded bg-[#E8F3EC] text-[#0F5132] font-sans text-[10px] font-medium whitespace-nowrap">
+                          Đã đối soát
+                        </span>
+                      )}
+                      {r.summaryStatus === 'incremental' && (
+                        <span className="ml-1.5 px-1.5 py-0.5 rounded bg-[#EFF6FF] text-[#1D4ED8] font-sans text-[10px] font-medium whitespace-nowrap">
+                          Tăng dần
                         </span>
                       )}
                     </td>

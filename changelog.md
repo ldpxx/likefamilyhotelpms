@@ -7,6 +7,17 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.2] - 03/12/2026 (Milestone 3: `monthly_summaries`, Sổ Chống Ghi Trùng `monthly_summary_events` & Đối soát P&L — Emulator-Only)
+
+### Added
+- `src/lib/monthlySummaries.ts`, `src/types/pms.ts` & `firestore.rules`: thiết kế `monthly_summaries/{YYYY-MM}` (`759–831 bytes/doc`, không chứa mảng `idempotencyKeys`) và sổ chống ghi trùng độc lập `monthly_summary_events/{eventKey}` qua `runTransaction()`, tôn trọng khóa sổ `accountingLockDate`.
+- Lớp 2 Đối soát & Tái tạo (`rebuildMonthlySummary`, `rebuildMonthsBatch`, `rebuildYearSummaries`) dùng `revenueMetrics.ts` làm Single Source of Truth.
+- `scripts/rebuild_monthly_summaries.mjs` & `scripts/qa_m3_monthly_summaries_emulator.mjs` & `DATA_OPTIMIZATION/M3_RELEASE_GATE_REPORT.md`: kiểm thử tải lớn 10.962 bookings / 15.850 transactions trên Emulator (`831 bytes` max/doc, chống cộng đúp 100%, chặn ghi kỳ khóa sổ, `0` lỗi console/page, `0px` tràn ngang mobile).
+
+### Changed
+- `src/lib/pmsActions.ts`, `src/lib/postStayActions.ts`, `src/lib/cancellationActions.ts`: tích hợp Lớp 1 cập nhật tăng dần vào `monthly_summaries` cho kỳ mở sổ.
+- `src/components/FinanceReportsView.tsx`: tab **Báo cáo 12 tháng** đọc `monthly_summaries` (~12 reads/năm), hiển thị badge `Đã đối soát` / `Tăng dần` và nút **Đối soát** tái tạo 12 tháng.
+
 ## [2.2.2] - 03/12/2026 (Milestone 2: Server-Side Cursor Pagination, Composite Indexes & `searchTokens` — Ready for Release Gate Review)
 
 ### Added

@@ -21,6 +21,7 @@ import {
   type UpdateData,
 } from 'firebase/firestore';
 import { auth, db, getStaffCreatorAuth, usernameToInternalEmail } from './firebase';
+import { recordTransactionToMonthlySummary } from './monthlySummaries';
 import {
   applyOccupancyPlanInTransaction,
   buildBookingOccupancyInterval,
@@ -2665,6 +2666,10 @@ export async function recordTransaction(params: {
     }
   }
   await batch.commit();
+  await recordTransactionToMonthlySummary({
+    txRecord: tx,
+    accountingLockDate: params.accountingLockDate,
+  });
 
   await writeAuditLog({
     actionType: `tx_${params.type}`,
@@ -2934,6 +2939,9 @@ export async function createOtaPayoutBatch(params: {
   batch.set(doc(db, 'transactions', txId), tx);
 
   await batch.commit();
+  await recordTransactionToMonthlySummary({
+    txRecord: tx,
+  });
 
   await writeAuditLog({
     actionType: 'ota_payout_batch',
@@ -3022,6 +3030,7 @@ export async function createRoomMaintenance(params: {
   }
 
   // v2.2.2 BUG-02: Reserve room_occupancy atomically when maintenance is active (!isCompletedNow)
+  let expTx: Transaction | null = null;
   await runTransaction(db, async (tx) => {
     if (!params.isCompletedNow) {
       const mIv = buildMaintenanceOccupancyInterval(maint, now);
@@ -3032,7 +3041,7 @@ export async function createRoomMaintenance(params: {
     }
 
     if (cleanCost > 0 && txId) {
-      const expTx: Transaction = {
+      expTx = {
         id: txId,
         roomNumber: params.room.roomNumber,
         roomMaintenanceId: id,
@@ -3059,6 +3068,13 @@ export async function createRoomMaintenance(params: {
       tx.update(doc(db, 'rooms', params.room.id), { hkStatus: 'clean' });
     }
   });
+
+  if (expTx) {
+    await recordTransactionToMonthlySummary({
+      txRecord: expTx,
+      accountingLockDate: params.accountingLockDate,
+    });
+  }
 
   await writeAuditLog({
     actionType: 'room_maintenance',

@@ -256,5 +256,17 @@ service cloud.firestore {
       allow read, create: if isActiveStaff();
       allow update, delete: if false;
     }
+
+    // M3: Pre-aggregated Monthly P&L Summaries (~1-2 KB/doc)
+    match /monthly_summaries/{monthId} {
+      allow read, create, update: if isActiveStaff();
+      allow delete: if isSuperAdmin();
+    }
+
+    // M3: Independent Idempotency Event Ledger (immutable anti-double-count ledger)
+    match /monthly_summary_events/{eventId} {
+      allow read, create: if isActiveStaff();
+      allow update, delete: if false;
+    }
   }
 }
