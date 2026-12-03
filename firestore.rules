@@ -170,7 +170,10 @@ service cloud.firestore {
     // Hard delete or Base64 cleanup strictly restricted to SuperAdmin
     match /guest_documents/{docId} {
       allow read, create: if isActiveStaff();
-      allow update: if isActiveStaff() && (request.resource.data.isCleaned != true || isSuperAdmin());
+      allow update: if isActiveStaff() && (
+        (request.resource.data.isCleaned != true && request.resource.data.isPruned != true) ||
+        isSuperAdmin()
+      );
       allow delete: if isSuperAdmin();
     }
 

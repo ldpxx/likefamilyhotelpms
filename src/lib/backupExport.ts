@@ -21,6 +21,7 @@ import type {
   Transaction,
 } from '../types/pms';
 import { writeAuditLog, type ActorInfo } from './pmsActions';
+import { recordSessionReads } from './readsTracker';
 import { formatCountryBadge, resolveCountryForAsm } from './countries';
 import { formatDateVN, getPaymentMethodLabel, todayISO } from './utils';
 
@@ -225,6 +226,7 @@ async function fetchCollectionChunked<T>(colName: string, chunkSize = 2000): Pro
       ? query(collection(db, colName), orderBy(documentId()), startAfter(lastDoc), limit(chunkSize))
       : query(collection(db, colName), orderBy(documentId()), limit(chunkSize));
     const snap: QuerySnapshot<DocumentData> = await getDocs(q);
+    recordSessionReads(snap.size);
     if (snap.empty) break;
     for (const d of snap.docs) {
       results.push(d.data() as T);
@@ -322,11 +324,22 @@ export async function exportCoreDataBackupJson(
   const fileName = `CoreDataBackup_${todayISO()}.json`;
   triggerJsonDownload(fileName, payload);
 
+  const now = new Date().toISOString();
   await writeAuditLog({
     actionType: 'core_data_backup',
     targetId: fileName,
     targetLabel: `Core Backup (${cleanData.bookings.length} đơn, ${guestDocsMeta.length} metadata giấy tờ, 0 Base64)`,
-    newState: { sha256, counts },
+    newState: {
+      eventCategory: 'BACKUP_EXPORT',
+      actorUid: actor.uid,
+      actorName: actor.name,
+      timestamp: now,
+      batchId: fileName,
+      count: cleanData.bookings.length + cleanData.transactions.length + cleanData.guests.length,
+      status: 'success',
+      sha256,
+      counts,
+    },
     reason: 'SuperAdmin xuất Core Data Backup tách biệt ảnh Base64 (M4)',
     actor,
   });
@@ -403,7 +416,18 @@ export async function exportMediaArchiveBatches(params: {
     actionType: 'media_archive_export',
     targetId: params.backupBatchId,
     targetLabel: `Xuất Media Archive ${params.backupBatchId} (${params.docs.length} hồ sơ / ${parts.length} tệp)`,
-    newState: { backupBatchId: params.backupBatchId, partsCount: parts.length, docCount: params.docs.length },
+    newState: {
+      eventCategory: 'BACKUP_EXPORT',
+      actorUid: params.actor.uid,
+      actorName: params.actor.name,
+      timestamp: exportedAt,
+      batchId: params.backupBatchId,
+      count: params.docs.length,
+      status: 'success',
+      backupBatchId: params.backupBatchId,
+      partsCount: parts.length,
+      docCount: params.docs.length,
+    },
     reason: 'SuperAdmin xuất lô Media Archive trước khi dọn ảnh thủ công',
     actor: params.actor,
   });
@@ -508,12 +532,15 @@ export async function verifyAndRestoreBackupContents(params: {
   checksumValid: boolean;
   restoredCount: number;
   skippedExistingCount: number;
+  skippedNewerCount: number;
   details: string[];
 }> {
   const details: string[] = [];
   let checksumValid = true;
   let restoredCount = 0;
   let skippedExistingCount = 0;
+  let skippedNewerCount = 0;
+  let lastBatchId = `restore_${todayISO()}`;
 
   for (const f of params.rawFiles) {
     let parsed: Record<string, unknown>;
@@ -534,12 +561,16 @@ export async function verifyAndRestoreBackupContents(params: {
         details.push(`${f.name}: SHA-256 KHÔNG KHỚP (kỳ vọng ${manifest.sha256}, thực tế ${actualSha}).`);
         continue;
       }
+      if (manifest.backupBatchId) {
+        lastBatchId = String(manifest.backupBatchId);
+      }
+      const backupExportedAt = String(manifest.exportedAt || '');
       details.push(`${f.name}: MediaArchive hợp lệ (${docs.length} hồ sơ, SHA-256 OK).`);
 
       if (params.mode === 'restore_missing') {
-        const existingSnap = await getDocs(collection(db, 'guest_documents'));
-        const existingMap = new Map<string, GuestDocument>();
-        existingSnap.forEach((d) => existingMap.set(d.id, d.data() as GuestDocument));
+        const existingDocs = await fetchCollectionChunked<GuestDocument & { updatedAt?: string }>('guest_documents', 500);
+        const existingMap = new Map<string, GuestDocument & { updatedAt?: string }>();
+        existingDocs.forEach((d) => existingMap.set(d.id, d));
 
         for (let i = 0; i < docs.length; i += 400) {
           const chunk = docs.slice(i, i + 400);
@@ -547,7 +578,22 @@ export async function verifyAndRestoreBackupContents(params: {
           let batchOps = 0;
           for (const gd of chunk) {
             const cur = existingMap.get(gd.id);
-            const needsImageRestore = !cur || cur.isPruned || cur.isCleaned || (!cur.frontImageBase64 && Boolean(gd.frontImageBase64));
+            const curUpdated = cur?.updatedAt || '';
+            const isNewerUnpruned =
+              Boolean(cur) &&
+              Boolean(backupExportedAt) &&
+              curUpdated > backupExportedAt &&
+              !cur?.isPruned &&
+              !cur?.isCleaned;
+            if (isNewerUnpruned) {
+              skippedNewerCount += 1;
+              continue;
+            }
+            const needsImageRestore =
+              !cur ||
+              cur.isPruned ||
+              cur.isCleaned ||
+              (!cur.frontImageBase64 && Boolean(gd.frontImageBase64));
             if (needsImageRestore) {
               batch.set(
                 doc(db, 'guest_documents', gd.id),
@@ -579,10 +625,11 @@ export async function verifyAndRestoreBackupContents(params: {
         details.push(`${f.name}: CoreDataBackup SHA-256 KHÔNG KHỚP.`);
         continue;
       }
+      const backupExportedAt = String(manifest.exportedAt || '');
       details.push(`${f.name}: CoreDataBackup hợp lệ (${data.bookings.length} đơn, ${data.transactions.length} giao dịch, SHA-256 OK).`);
 
       if (params.mode === 'restore_missing') {
-        const colEntries: Array<[string, Array<{ id: string }>]> = [
+        const colEntries: Array<[string, Array<{ id: string; updatedAt?: string }>]> = [
           ['room_types', data.roomTypes || []],
           ['rooms', data.rooms || []],
           ['bookings', data.bookings || []],
@@ -595,17 +642,20 @@ export async function verifyAndRestoreBackupContents(params: {
         ];
         for (const [colName, items] of colEntries) {
           if (items.length === 0) continue;
-          const snap = await getDocs(collection(db, colName));
-          const existingIds = new Set(snap.docs.map((d) => d.id));
+          const existingDocs = await fetchCollectionChunked<{ id: string; updatedAt?: string }>(colName, 2000);
+          const existingMap = new Map(existingDocs.map((d) => [d.id, d]));
           for (let i = 0; i < items.length; i += 400) {
             const chunk = items.slice(i, i + 400);
             const batch = writeBatch(db);
             let ops = 0;
             for (const item of chunk) {
-              if (!existingIds.has(item.id)) {
+              const cur = existingMap.get(item.id);
+              if (!cur) {
                 batch.set(doc(db, colName, item.id), item, { merge: true });
                 ops += 1;
                 restoredCount += 1;
+              } else if (backupExportedAt && cur.updatedAt && cur.updatedAt > backupExportedAt) {
+                skippedNewerCount += 1;
               } else {
                 skippedExistingCount += 1;
               }
@@ -620,13 +670,26 @@ export async function verifyAndRestoreBackupContents(params: {
     }
   }
 
-  if (params.mode === 'restore_missing' && restoredCount > 0) {
+  if (params.mode === 'restore_missing') {
+    const now = new Date().toISOString();
     await writeAuditLog({
       actionType: 'backup_restore',
-      targetId: `restore_${todayISO()}`,
-      targetLabel: `Khôi phục ${restoredCount} bản ghi thiếu từ backup`,
-      newState: { restoredCount, skippedExistingCount, filesChecked: params.rawFiles.length },
-      reason: 'SuperAdmin chạy khôi phục bản ghi thiếu có kiểm tra SHA-256',
+      targetId: lastBatchId,
+      targetLabel: `Khôi phục ${restoredCount} bản ghi từ backup (bỏ qua ${skippedExistingCount} đã có, ${skippedNewerCount} mới hơn)`,
+      newState: {
+        eventCategory: 'BACKUP_RESTORE',
+        actorUid: params.actor.uid,
+        actorName: params.actor.name,
+        timestamp: now,
+        batchId: lastBatchId,
+        count: restoredCount,
+        status: checksumValid ? 'success' : restoredCount > 0 ? 'partial' : 'failed',
+        restoredCount,
+        skippedExistingCount,
+        skippedNewerCount,
+        filesChecked: params.rawFiles.length,
+      },
+      reason: 'SuperAdmin chạy khôi phục bản ghi thiếu có kiểm tra SHA-256 & chống ghi đè dữ liệu mới hơn',
       actor: params.actor,
     });
   }
@@ -637,6 +700,7 @@ export async function verifyAndRestoreBackupContents(params: {
     checksumValid,
     restoredCount,
     skippedExistingCount,
+    skippedNewerCount,
     details,
   };
 }

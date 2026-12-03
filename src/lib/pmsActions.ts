@@ -3268,6 +3268,13 @@ export async function executeSafePruneGuestDocuments(params: {
     targetId: backupBatchId,
     targetLabel: `Dọn an toàn ${docsToClean.length} hồ sơ ảnh (Lô ${backupBatchId})`,
     newState: {
+      eventCategory: 'SAFE_PRUNE_MEDIA',
+      actorUid: actor.uid,
+      actorName: actor.name,
+      timestamp: now,
+      batchId: backupBatchId,
+      count: docsToClean.length,
+      status: 'success',
       cleanedDocs: docsToClean.length,
       freedBytes,
       backupBatchId,

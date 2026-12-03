@@ -40,7 +40,15 @@
 - **Media Archive & Pre-Prune Verification Gate:**
   - Lọc 270 hồ sơ đủ điều kiện → xuất **`6` tệp** `MediaArchive_BACKUP-2026-12-*_part1..6.json` (`<= 50` hồ sơ/tệp, `allMediaPartsValid: true`).
   - Nút dọn ảnh bị khóa trước xác minh (`pruneDisabledBeforeGate: true`), tệp giả mạo sai SHA-256 bị từ chối (`tamperedRejected: true`), tệp thật mở khóa nút dọn (`pruneUnlockedAfterVerify: true`).
-- **Safe Pruning & Restore:**
+- **Safe Pruning & Full Restore (6/6 Parts):**
   - Dọn thành công 270 hồ sơ trên Emulator, giữ nguyên metadata (`prunedMetadataPreserved: true`).
-  - Chạy Dry-Run (0 ghi) và Khôi phục `part1` thành công (`restorePart1Worked: true`).
+  - Khôi phục đầy đủ **6/6 tệp Media Archive** (`270/270` hồ sơ khôi phục đủ Base64 `data:image/jpeg;base64,...`, SHA-256 khớp **100%** so với trước khi dọn: `full270Matched: 270`).
+  - **Chống ghi đè dữ liệu mới hơn (`skippedNewerCount`):** Bản ghi có `updatedAt` mới hơn thời điểm backup (`2099-01-01`) không bị ghi đè ngược (`newerRecordProtected: true`).
+  - **Chống tạo bản ghi trùng:** Chạy Restore lần 2 trên cả 6/6 tệp → tổng số `guest_documents` giữ nguyên `302` (`afterSecondRestoreCount: 302`, `0` bản ghi nhân bản).
+- **Security Rules, RBAC & Audit Logs:**
+  - Giao diện tài khoản `staff` ẩn toàn bộ nút Safe Pruning/Restore (`staffPruneButtonsCount: 0`, `staffRestrictedNoticeVisible: true`).
+  - Kiểm thử trực tiếp Firestore Security Rules với token `staff`: sửa `isPruned` hoặc sửa `audit_logs` đều bị từ chối `PERMISSION_DENIED` (`staffPruneDenied: true`, `staffAuditTamperDenied: true`).
+  - `audit_logs` ghi đủ 3 nhóm `BACKUP_EXPORT`, `SAFE_PRUNE_MEDIA`, `BACKUP_RESTORE` với đầy đủ `actorUid`, `actorName`, `timestamp`, `batchId`, `count`, `status` (`auditTrailComplete: true`).
+- **Thẻ Giám sát Reads & Storage Governance (Trung thực):**
+  - Hiển thị rõ nguồn dữ liệu, thời điểm đo, phạm vi tab trình duyệt và đánh dấu `NOT AVAILABLE` (`notAvailableCount: 2`) cho tổng Reads toàn dự án/ngày và tổng Storage hệ thống mà client Firebase Spark không thể đo trực tiếp.
 - **Responsive & Build:** `mobileOverflowPx: 0`, `consoleErrorsCount: 0`, `pageErrorsCount: 0`, `npx tsc -b` & `npm run build` **0 lỗi**.

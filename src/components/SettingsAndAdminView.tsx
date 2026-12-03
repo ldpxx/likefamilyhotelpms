@@ -51,6 +51,7 @@ import {
   verifyAndRestoreBackupContents,
   verifyMediaArchiveContents,
 } from '../lib/backupExport';
+import { getSessionReadsSnapshot } from '../lib/readsTracker';
 import {
   compressLogoImage,
   estimateBase64Bytes,
@@ -210,8 +211,11 @@ export const SettingsAndAdminView: React.FC = () => {
     checksumValid: boolean;
     restoredCount: number;
     skippedExistingCount: number;
+    skippedNewerCount: number;
     details: string[];
   } | null>(null);
+  const [lastScannedAt, setLastScannedAt] = useState<string | null>(null);
+  const [readsSnap, setReadsSnap] = useState(() => getSessionReadsSnapshot());
 
   useEffect(() => {
     setCfg(hotelConfig);
@@ -851,6 +855,8 @@ export const SettingsAndAdminView: React.FC = () => {
     try {
       const res = await scanGuestDocumentsGovernance(bookings, cutoffDate, pruneStatusFilter);
       setScanResult(res);
+      setLastScannedAt(new Date().toISOString());
+      setReadsSnap(getSessionReadsSnapshot());
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Lỗi quét kho ảnh cũ', 'error');
     } finally {
@@ -2328,7 +2334,7 @@ export const SettingsAndAdminView: React.FC = () => {
                       {restoreReport.checksumValid ? '✓ SHA-256 hợp lệ' : '✗ Phát hiện lỗi SHA-256'} —{' '}
                       {restoreReport.mode === 'dry_run'
                         ? 'Chế độ Dry-Run (0 ghi)'
-                        : `Đã khôi phục ${restoreReport.restoredCount} bản ghi`}
+                        : `Đã khôi phục ${restoreReport.restoredCount} bản ghi (bỏ qua ${restoreReport.skippedExistingCount} đã có, ${restoreReport.skippedNewerCount} mới hơn)`}
                     </div>
                     {restoreReport.details.map((line, idx) => (
                       <div key={idx}>{line}</div>
@@ -2337,6 +2343,60 @@ export const SettingsAndAdminView: React.FC = () => {
                 )}
               </div>
             )}
+
+            {/* Honest Reads / Storage Governance Monitoring Card */}
+            <div className="pt-4 border-t border-[#E5E2DC] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[14px] font-semibold text-[#1C1B18]">
+                  Giám sát Reads &amp; Storage Governance (Trung thực)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReadsSnap(getSessionReadsSnapshot())}
+                  className="h-7 px-2.5 rounded-md border border-[#D4CFC4] bg-[#FAF9F6] text-[11px] font-medium text-[#1C1B18]"
+                >
+                  Cập nhật số đo
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                <div className="p-2.5 rounded-lg bg-[#FAF9F6] border border-[#E7E3DA] space-y-0.5">
+                  <div className="text-[#57534E] font-medium">Reads trong phiên (tab này)</div>
+                  <div className="font-bold font-mono-num text-[14px] text-[#1C1B18]">
+                    {readsSnap.sessionReads.toLocaleString('vi-VN')} reads
+                  </div>
+                  <div className="text-[#8A847C]">Nguồn: {readsSnap.source}</div>
+                  <div className="text-[#8A847C]">Đo lúc: {readsSnap.lastMeasuredAt.slice(0, 19).replace('T', ' ')}</div>
+                  <div className="text-[#8A847C]">Phạm vi: {readsSnap.scope}</div>
+                </div>
+
+                <div className="p-2.5 rounded-lg bg-[#FAF9F6] border border-[#E7E3DA] space-y-0.5">
+                  <div className="text-[#57534E] font-medium">Dung lượng ảnh Base64 (guest_documents)</div>
+                  <div className="font-bold font-mono-num text-[14px] text-[#B45309]">
+                    {scanResult ? formatFileSizeKB(scanResult.totalActiveBytes) : 'Chưa quét'}
+                  </div>
+                  <div className="text-[#8A847C]">Nguồn: Thống kê từ lần quét gần nhất</div>
+                  <div className="text-[#8A847C]">Đo lúc: {lastScannedAt ? lastScannedAt.slice(0, 19).replace('T', ' ') : 'Chưa đo'}</div>
+                  <div className="text-[#8A847C]">Phạm vi: Ước tính từ các hồ sơ còn ảnh</div>
+                </div>
+
+                <div className="p-2.5 rounded-lg bg-[#FAF9F6] border border-[#E7E3DA] space-y-0.5">
+                  <div className="text-[#57534E] font-medium">Tổng Reads toàn dự án / ngày</div>
+                  <div className="font-bold font-mono-num text-[13px] text-[#8A847C]">NOT AVAILABLE</div>
+                  <div className="text-[#8A847C]">
+                    Lý do: Gói Firebase Spark client-side không có API lấy tổng Reads từ mọi thiết bị (chỉ xem tại Firebase Console).
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-lg bg-[#FAF9F6] border border-[#E7E3DA] space-y-0.5">
+                  <div className="text-[#57534E] font-medium">Tổng Storage thực tế cấp hệ thống</div>
+                  <div className="font-bold font-mono-num text-[13px] text-[#8A847C]">NOT AVAILABLE</div>
+                  <div className="text-[#8A847C]">
+                    Lý do: Client-side không đo được dung lượng vật lý toàn bộ index &amp; collection khi chưa quét hết toàn hệ thống.
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       )}
