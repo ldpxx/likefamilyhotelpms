@@ -1,4 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { collection, orderBy, query } from 'firebase/firestore';
+import { db } from '../lib/firebase';
+import { useFirestoreCursorPagination } from '../hooks/useFirestoreCursorPagination';
+import { ServerCursorPaginationBar } from './PaginationBar';
 import {
   KeyRound,
   Lock,
@@ -10,7 +14,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { usePms } from '../context/PmsContext';
-import type { StaffPermissions, StaffRole, StaffUser } from '../types/pms';
+import type { AuditLog, StaffPermissions, StaffRole, StaffUser } from '../types/pms';
 import { formatDateTimeVN, getRoleLabel } from '../lib/utils';
 import { PaginationBar, usePagination } from './PaginationBar';
 import { APP_INPUT_CLASS, AppModal, ConfirmDialog } from './AppDialogs';
@@ -299,10 +303,20 @@ export const StaffAndAuditView: React.FC = () => {
     }
   };
 
+  const auditLogsServerPag = useFirestoreCursorPagination<AuditLog>({
+    enabled: subTab === 'audit',
+    filterHash: `audit|${auditViewMode}`,
+    defaultPageSize: 25,
+    buildBaseQuery: () =>
+      query(collection(db, 'audit_logs'), orderBy('timestamp', 'desc')),
+    mapDoc: (d) => d.data() as AuditLog,
+  });
+
   const filteredLogs = useMemo(() => {
+    const base = auditLogsServerPag.items;
     const q = logSearch.trim().toLowerCase();
-    if (!q) return auditLogs;
-    return auditLogs.filter(
+    if (!q) return base;
+    return base.filter(
       (l) =>
         l.actionType.toLowerCase().includes(q) ||
         l.targetLabel.toLowerCase().includes(q) ||
@@ -310,9 +324,7 @@ export const StaffAndAuditView: React.FC = () => {
         l.performedByName.toLowerCase().includes(q) ||
         (l.relatedTransactionIds || []).some((id) => id.toLowerCase().includes(q))
     );
-  }, [auditLogs, logSearch]);
-
-  const auditLogsPag = usePagination(filteredLogs, `${logSearch}|${auditViewMode}`, 20);
+  }, [auditLogsServerPag.items, logSearch]);
 
   return (
     <div className="space-y-4">
@@ -845,7 +857,7 @@ export const StaffAndAuditView: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F1EFEA]">
-                    {auditLogsPag.pageItems.map((l) => {
+                    {filteredLogs.map((l) => {
                       const beforeSnap = l.before_snapshot ?? l.previousState;
                       const afterSnap = l.after_snapshot ?? l.newState;
                       const hasSnapshots = Boolean(beforeSnap || afterSnap);
@@ -924,13 +936,17 @@ export const StaffAndAuditView: React.FC = () => {
                   </tbody>
                 </table>
               </div>
-              <PaginationBar
+              <ServerCursorPaginationBar
                 testId="audit-logs-pagination"
-                page={auditLogsPag.page}
-                pageSize={auditLogsPag.pageSize}
-                totalItems={auditLogsPag.totalItems}
-                onPageChange={auditLogsPag.setPage}
-                onPageSizeChange={auditLogsPag.setPageSize}
+                page={auditLogsServerPag.page}
+                pageSize={auditLogsServerPag.pageSize}
+                itemCount={filteredLogs.length}
+                hasMore={auditLogsServerPag.hasMore}
+                loading={auditLogsServerPag.loading}
+                onFirst={auditLogsServerPag.goFirst}
+                onPrev={auditLogsServerPag.goPrev}
+                onNext={auditLogsServerPag.goNext}
+                onPageSizeChange={auditLogsServerPag.setPageSize}
               />
               </>
             )}

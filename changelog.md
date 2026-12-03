@@ -7,6 +7,40 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.2] - 03/12/2026 (Milestone 4: Storage Governance, Sao lưu 2 luồng & Safe Pruning — Emulator-Only)
+
+### Added
+- `src/lib/backupExport.ts` (OPT-1.6): kiến trúc sao lưu 2 luồng độc lập (`CoreDataBackup_YYYY-MM-DD.json` với `fetchCollectionChunked` 0 Base64 + `MediaArchive_<backupBatchId>_partX.json` ≤ 50 hồ sơ/tệp kèm SHA-256), cổng `verifyMediaArchiveContents` và công cụ `verifyAndRestoreBackupContents` (`dry_run` / `restore_missing`, chống ghi đè bản ghi mới hơn `skippedNewerCount`), kèm `src/lib/readsTracker.ts` và chuẩn hóa Audit Logs (`BACKUP_EXPORT`, `BACKUP_RESTORE`, `SAFE_PRUNE_MEDIA`).
+- `firestore.rules` & `src/lib/pmsActions.ts` & `src/types/pms.ts`: khóa `isPruned` ở Rules cho chỉ SuperAdmin, `scanGuestDocumentsGovernance` (tương thích Hot State) và `executeSafePruneGuestDocuments`.
+- `scripts/qa_m4_governance_backup_emulator.mjs` & `DATA_OPTIMIZATION/M4_RELEASE_GATE_REPORT.md`: kiểm thử toàn vẹn Core Backup (`10.962` bookings, `15.850` transactions, `5.580` guests, `302` metadata), khôi phục đủ 6/6 tệp Media Archive (`270/270` Base64 & SHA-256 khớp 100%), chống ghi đè, `0` nhân bản, Security Rules `PERMISSION_DENIED`, Audit Logs đầy đủ và thẻ giám sát Reads/Storage `NOT AVAILABLE`.
+
+### Changed
+- `src/components/SettingsAndAdminView.tsx`: nâng cấp Tab SuperAdmin Data Governance với thống kê/xem trước, xuất Media Archive theo lô, Cổng xác minh SHA-256 bắt buộc trước khi mở khóa nút **Xác nhận dọn ảnh**, và công cụ Dry-Run / Khôi phục Backup.
+
+## [2.2.2] - 03/12/2026 (Milestone 3: `monthly_summaries`, Sổ Chống Ghi Trùng `monthly_summary_events` & Đối soát P&L — Emulator-Only)
+
+### Added
+- `src/lib/monthlySummaries.ts`, `src/types/pms.ts` & `firestore.rules`: thiết kế `monthly_summaries/{YYYY-MM}` (`759–831 bytes/doc`, không chứa mảng `idempotencyKeys`) và sổ chống ghi trùng độc lập `monthly_summary_events/{eventKey}` qua `runTransaction()`, tôn trọng khóa sổ `accountingLockDate`.
+- Lớp 2 Đối soát & Tái tạo (`rebuildMonthlySummary`, `rebuildMonthsBatch`, `rebuildYearSummaries`) dùng `revenueMetrics.ts` làm Single Source of Truth.
+- `scripts/rebuild_monthly_summaries.mjs` & `scripts/qa_m3_monthly_summaries_emulator.mjs` & `DATA_OPTIMIZATION/M3_RELEASE_GATE_REPORT.md`: kiểm thử tải lớn 10.962 bookings / 15.850 transactions trên Emulator (`831 bytes` max/doc, chống cộng đúp 100%, chặn ghi kỳ khóa sổ, `0` lỗi console/page, `0px` tràn ngang mobile).
+
+### Changed
+- `src/lib/pmsActions.ts`, `src/lib/postStayActions.ts`, `src/lib/cancellationActions.ts`: tích hợp Lớp 1 cập nhật tăng dần vào `monthly_summaries` cho kỳ mở sổ.
+- `src/components/FinanceReportsView.tsx`: tab **Báo cáo 12 tháng** đọc `monthly_summaries` (~12 reads/năm), hiển thị badge `Đã đối soát` / `Tăng dần` và nút **Đối soát** tái tạo 12 tháng.
+
+## [2.2.2] - 03/12/2026 (Milestone 2: Server-Side Cursor Pagination, Composite Indexes & `searchTokens` — Ready for Release Gate Review)
+
+### Added
+- `src/hooks/useFirestoreCursorPagination.ts` & `ServerCursorPaginationBar` (`src/components/PaginationBar.tsx`): hook phân trang cursor server-side (`limit(pageSize + 1)` + `startAfter`, RAM cache theo `filterHash + pageSize + page`, xử lý lỗi thiếu index).
+- `src/lib/searchTokens.ts` & `scripts/backfill_search_tokens.mjs`: tạo `8–24` token tìm kiếm không dấu cho `bookings` & `guests` (không dùng n-gram) và script backfill khóa an toàn 2 lớp (`--dry-run` mặc định, chỉ ghi Emulator khi `--target=emulator --confirm=true`).
+- `firestore.indexes.json`: bổ sung **12 Composite Indexes** mới (tổng **14 indexes**) cho `bookings`, `guests`, `transactions`.
+- `scripts/qa_m2_pagination_search_emulator.mjs` & `DATA_OPTIMIZATION/M2_RELEASE_GATE_REPORT.md`: kiểm thử tải lớn `10.962` bookings / `15.850` transactions / `5.580` guests trên Emulator (`101` cold-start reads, `21–31` reads/trang, `0đ` sai lệch dòng tiền, `0` lỗi console/page, `0px` tràn ngang mobile).
+
+### Changed
+- Chuyển đổi 6 danh sách dài sang **Server-Side Cursor Pagination**: `bookings`, `booking_groups`, `guests` (`BookingsAndGroupsView.tsx`), Sổ Quỹ Thu – Chi (`FinanceReportsView.tsx`), Lịch sử lô đối soát OTA (`OtaReconciliationView.tsx`), Nhật ký thao tác (`StaffAndAuditView.tsx`).
+- `src/context/PmsContext.tsx` & `src/components/BookingDetailModal.tsx`: bổ sung `loadTransactionsForBookings(bookingIds)` để bảo đảm đơn lịch sử mở từ tìm kiếm luôn nạp đủ 100% phiếu thu/chi.
+- `src/lib/pmsActions.ts`: tự động sinh `searchTokens` khi tạo/cập nhật `guests` và `bookings`.
+
 ## [2.2.2] - 03/12/2026 (Milestone 1: Tách Hot State, Calendar Sliding Window & Kiểm toán M0)
 
 ### Added

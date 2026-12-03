@@ -170,7 +170,10 @@ service cloud.firestore {
     // Hard delete or Base64 cleanup strictly restricted to SuperAdmin
     match /guest_documents/{docId} {
       allow read, create: if isActiveStaff();
-      allow update: if isActiveStaff() && (request.resource.data.isCleaned != true || isSuperAdmin());
+      allow update: if isActiveStaff() && (
+        (request.resource.data.isCleaned != true && request.resource.data.isPruned != true) ||
+        isSuperAdmin()
+      );
       allow delete: if isSuperAdmin();
     }
 
@@ -253,6 +256,18 @@ service cloud.firestore {
 
     // IMMUTABLE AUDIT LOGS: permanently forbids update and delete
     match /audit_logs/{logId} {
+      allow read, create: if isActiveStaff();
+      allow update, delete: if false;
+    }
+
+    // M3: Pre-aggregated Monthly P&L Summaries (~1-2 KB/doc)
+    match /monthly_summaries/{monthId} {
+      allow read, create, update: if isActiveStaff();
+      allow delete: if isSuperAdmin();
+    }
+
+    // M3: Independent Idempotency Event Ledger (immutable anti-double-count ledger)
+    match /monthly_summary_events/{eventId} {
       allow read, create: if isActiveStaff();
       allow update, delete: if false;
     }

@@ -201,6 +201,7 @@ export interface Guest {
   totalStays: number;
   totalSpent: number;
   lastVisitDate?: string;
+  searchTokens?: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -221,6 +222,11 @@ export interface GuestDocument {
   isCleaned?: boolean;
   cleanedAt?: string | null;
   cleanedBy?: string | null;
+  isPruned?: boolean;
+  prunedAt?: string | null;
+  prunedBy?: string | null;
+  backupBatchId?: string | null;
+  backupChecksum?: string | null;
 }
 
 export interface Occupant {
@@ -376,6 +382,7 @@ export interface Booking {
   otaChannel?: string | null;
   otaBookingRef?: string | null;
   tags?: string[];
+  searchTokens?: string[];
   roomId: string;
   roomNumber: string;
   floor: string;
@@ -625,4 +632,65 @@ export interface UndoBannerState {
   actionType: string;
   previousState: Record<string, unknown>;
   expiresAt: number;
+}
+
+export interface MonthlySummary {
+  month: string; // YYYY-MM
+  currency: 'VND';
+  version: 1;
+  revenue: {
+    room: number;
+    servicesByGroup: {
+      food: number;
+      drink: number;
+      service: number;
+      surcharge: number;
+    };
+    surcharges: number;
+    cancellationFees: number;
+    total: number;
+  };
+  expenses: {
+    operating: number;
+    maintenance: number;
+    other: number;
+    total: number;
+  };
+  occupancy: {
+    soldNights: number;
+    hourlyCount: number;
+    availableNights: number;
+    occupancyRate: number;
+    adr: number;
+    revpar: number;
+  };
+  cashFlow: {
+    cashIn: number;
+    bankIn: number;
+    cardIn: number;
+    cashOut: number;
+    bankOut: number;
+    netCashFlow: number;
+  };
+  ota: {
+    receivable: number;
+    settled: number;
+    adjustments: number;
+  };
+  reconciliation: {
+    status: 'reconciled' | 'incremental';
+    sourceBookingCount: number;
+    sourceTxCount: number;
+    lastRebuiltAt: string | null;
+    lastRebuiltBy: string | null;
+    checksum: string;
+  };
+  updatedAt: string;
+}
+
+export interface MonthlySummaryEvent {
+  month: string;
+  eventType: string;
+  amountDelta: number;
+  createdAt: string;
 }

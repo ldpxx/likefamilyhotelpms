@@ -28,6 +28,10 @@ import {
   todayISO,
 } from './utils';
 import { applyPaymentDelta, assertPeriodOpen, writeAuditLog, type ActorInfo } from './pmsActions';
+import {
+  recordOtaAdjustmentToMonthlySummary,
+  recordTransactionToMonthlySummary,
+} from './monthlySummaries';
 
 /**
  * Rule 8: Accounting Period Lock Resolver.
@@ -739,6 +743,7 @@ export async function recordPostCheckoutAdjustment(params: {
     guestPaid: booking.guestPaid || 0,
   };
 
+  let postedTx: Transaction | null = null;
   if (settleNow && actualDiff !== 0) {
     const txId = generateId('txadj');
     relatedTxIds.push(txId);
@@ -765,6 +770,7 @@ export async function recordPostCheckoutAdjustment(params: {
       note: `${reason.trim()}${lockedNotice ? ` | ${lockedNotice}` : ''}`,
     };
     batch.set(doc(db, 'transactions', txId), tx);
+    postedTx = tx;
     if (settlementMethod !== 'ota_debt') {
       nextPaid = applyPaymentDelta(
         booking,
@@ -803,6 +809,12 @@ export async function recordPostCheckoutAdjustment(params: {
   batch.set(doc(db, 'post_checkout_adjustments', adjId), adj);
 
   await batch.commit();
+  if (postedTx) {
+    await recordTransactionToMonthlySummary({
+      txRecord: postedTx,
+      accountingLockDate: params.accountingLockDate,
+    });
+  }
 
   await writeAuditLog({
     actionType: 'post_checkout_adjustment',
@@ -861,6 +873,12 @@ export async function createOtaPostReconciledAdjustment(params: {
   const batch = writeBatch(db);
   batch.set(doc(db, 'ota_adjustments', id), adj);
   await batch.commit();
+  await recordOtaAdjustmentToMonthlySummary({
+    adjustmentId: id,
+    businessDate: postingDate,
+    amountDelta: cleanAmount,
+    accountingLockDate: params.accountingLockDate,
+  });
 
   await writeAuditLog({
     actionType: 'ota_adjustment',

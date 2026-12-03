@@ -146,6 +146,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
     ensureGroupsLoaded,
     ensureAuditLogsLoaded,
     ensureFinanceHistoryLoaded,
+    loadTransactionsForBookings,
   } = usePms();
 
   useEffect(() => {
@@ -350,6 +351,11 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
   }, [rootBooking?.id, rootBooking?.primaryGuestName, rootBooking?.primaryGuestPhone, rootBooking?.note]);
 
   const siblingIdSet = useMemo(() => new Set(groupSiblings.map((b) => b.id)), [groupSiblings]);
+  const siblingIdsKey = useMemo(() => Array.from(siblingIdSet).sort().join(','), [siblingIdSet]);
+  useEffect(() => {
+    if (!siblingIdsKey) return;
+    void loadTransactionsForBookings(siblingIdsKey.split(','));
+  }, [siblingIdsKey, loadTransactionsForBookings]);
   const siblingCodeSet = useMemo(() => new Set(groupSiblings.map((b) => b.bookingCode)), [groupSiblings]);
 
   const scopeTransactions = useMemo(

@@ -16,7 +16,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const PROJECT_ID = 'likefamilypms';
-const SNAPSHOT_NAME = 'prod_snapshot_2026-12-03';
+const nameArg = process.argv.slice(2).find((a) => a.startsWith('--name='));
+const SNAPSHOT_NAME = nameArg ? nameArg.slice('--name='.length) : 'prod_snapshot_2026-12-03';
 const rootDir = process.cwd();
 const outDir = path.resolve(rootDir, 'backups', SNAPSHOT_NAME);
 const externalDir = path.resolve('G:\\Backups\\LikeFamilyPMS', SNAPSHOT_NAME);

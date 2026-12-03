@@ -1,8 +1,8 @@
 # Like Family PMS — Sổ Tay Kỹ Thuật & Trạng Thái Dự Án (`Progress.md`)
 
 - **Phiên bản hiện tại:** `v2.2.2` (**ĐÃ GO-LIVE CHÍNH THỨC** trên `https://likefamilypms.web.app` — dọn sạch 100% dữ liệu mẫu `QA2M_*` & thu hồi tài khoản `qa_runner`, nhập hoàn chỉnh dữ liệu vận hành thực tế GoHost 2026 (`962` đơn, `91` đoàn, `663` khách, `841` giao dịch, `432` chỉ mục `room_occupancy` với **`0` xung đột trên `15/15` phòng**), bật khóa sổ lịch sử `accountingLockDate: '2026-10-31'`)
-- **Cập nhật lần cuối:** `2026-12-03 17:18 (UTC+7)`
-- **Trạng thái tổng thể:** Hoàn thành 100% Giai đoạn 1 (Web App + PWA) & Nâng cấp toàn diện Phần A + Phần B + Phần C
+- **Cập nhật lần cuối:** `2026-12-03 20:30 (UTC+7)`
+- **Trạng thái tổng thể:** Hoàn thành Giai đoạn 1 và **Release Gate tổng hợp M1 → M4 trên Emulator (`feat/m4-governance-backup`, chưa đụng Production)**
 - **URL Production:** https://likefamilypms.web.app (Nhân viên: `/` | SuperAdmin gốc: `/superadmin`)
 - **Firebase Project ID:** `likefamilypms`
 - **Tài liệu thiết kế gốc:** `like_family_pms_design.md` (v2.3) & `master_prompt.md`

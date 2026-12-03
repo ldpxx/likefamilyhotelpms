@@ -25,6 +25,10 @@ import {
   todayISO,
 } from './utils';
 import { writeAuditLog, type ActorInfo } from './pmsActions';
+import {
+  recordCancelledFeeToMonthlySummary,
+  recordTransactionToMonthlySummary,
+} from './monthlySummaries';
 
 export interface ExecuteCancellationParams {
   bookingsToCancel: Booking[];
@@ -326,6 +330,7 @@ export async function resolvePendingDeposit(params: {
     updatedAt: now,
   });
 
+  let feeTxForSummary: Transaction | null = null;
   if (resolution === 'refunded') {
     const txId = generateId('tx');
     const tx: Transaction = {
@@ -349,6 +354,7 @@ export async function resolvePendingDeposit(params: {
       )} — Lý do: ${reason.trim()}`,
     };
     batch.set(doc(db, 'transactions', txId), tx);
+    feeTxForSummary = tx;
   } else if (resolution === 'forfeited_fee') {
     const txId = generateId('tx');
     const tx: Transaction = {
@@ -370,6 +376,7 @@ export async function resolvePendingDeposit(params: {
       note: `Chốt giữ cọc treo đơn ${booking.bookingCode} tính vào doanh thu phí hủy — Lý do: ${reason.trim()}`,
     };
     batch.set(doc(db, 'transactions', txId), tx);
+    feeTxForSummary = tx;
   } else if (resolution === 'transferred_to_booking' && params.transferTargetBooking) {
     const outId = generateId('tx');
     const inId = generateId('tx');
@@ -414,6 +421,16 @@ export async function resolvePendingDeposit(params: {
   }
 
   await batch.commit();
+  if (feeTxForSummary) {
+    await recordTransactionToMonthlySummary({ txRecord: feeTxForSummary });
+  }
+  if (resolution === 'forfeited_fee') {
+    await recordCancelledFeeToMonthlySummary({
+      bookingId: booking.id,
+      businessDate: today,
+      feeAmount: amount,
+    });
+  }
 
   await writeAuditLog({
     actionType: `resolve_deposit_${resolution}`,

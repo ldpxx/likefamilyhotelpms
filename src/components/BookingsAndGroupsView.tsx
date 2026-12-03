@@ -1,5 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  collection,
+  getDocs,
+  orderBy,
+  query,
+  where,
+  type QueryConstraint,
+} from 'firebase/firestore';
+import { db } from '../lib/firebase';
+import { useFirestoreCursorPagination } from '../hooks/useFirestoreCursorPagination';
+import { extractPrimarySearchToken } from '../lib/searchTokens';
+import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
@@ -58,7 +69,7 @@ import {
 } from '../lib/countries';
 import { CancelBookingModal } from './CancelBookingModal';
 import { DepositResolutionModal } from './DepositResolutionModal';
-import { PaginationBar, usePagination } from './PaginationBar';
+import { PaginationBar, ServerCursorPaginationBar, usePagination } from './PaginationBar';
 import { CountrySelect } from './CountrySelect';
 import { DateInputVN } from './DateInputVN';
 import { ConfirmDialog } from './AppDialogs';
@@ -83,17 +94,8 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
     isAdmin,
     actor,
     notify,
-    ensureBookingsHistoryLoaded,
-    ensureGroupsLoaded,
-    ensureGuestsLoaded,
   } = usePms();
   const [subTab, setSubTab] = useState<'bookings' | 'groups' | 'asm_guests'>('bookings');
-
-  useEffect(() => {
-    void ensureBookingsHistoryLoaded();
-    void ensureGroupsLoaded();
-    void ensureGuestsLoaded();
-  }, [ensureBookingsHistoryLoaded, ensureGroupsLoaded, ensureGuestsLoaded]);
 
   // Tab 1: Bookings multi-filter & sort state
   const [searchText, setSearchText] = useState('');
@@ -582,6 +584,277 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
     setGroupDateTo('');
   };
 
+  // M2: Server-Side Cursor Pagination for Bookings (limit 25 + searchTokens)
+  const bookingPrimaryToken = extractPrimarySearchToken(searchText);
+  const bookingsServerPag = useFirestoreCursorPagination<Booking>({
+    enabled: subTab === 'bookings',
+    filterHash: `${bookingPrimaryToken || ''}|${statusFilter}|${sourceFilter}|${roomFilter}|${bookingDateField}|${bookingDateFrom}|${bookingDateTo}`,
+    defaultPageSize: 25,
+    buildBaseQuery: () => {
+      const base = collection(db, 'bookings');
+      if (bookingPrimaryToken) {
+        return query(
+          base,
+          where('searchTokens', 'array-contains', bookingPrimaryToken),
+          orderBy('createdAt', 'desc')
+        );
+      }
+      const constraints: QueryConstraint[] = [];
+      if (statusFilter === 'pending_deposit') {
+        constraints.push(where('depositResolutionStatus', '==', 'pending_deposit_resolution'));
+      } else if (statusFilter !== 'all') {
+        constraints.push(where('status', '==', statusFilter));
+      }
+      if (sourceFilter !== 'all') {
+        constraints.push(where('source', '==', sourceFilter));
+      }
+      if (roomFilter !== 'all') {
+        constraints.push(where('roomNumber', '==', roomFilter));
+      }
+      if ((bookingDateFrom || bookingDateTo) && bookingDateField === 'checkIn') {
+        if (bookingDateFrom) constraints.push(where('checkIn', '>=', bookingDateFrom));
+        if (bookingDateTo) constraints.push(where('checkIn', '<=', bookingDateTo));
+        constraints.push(orderBy('checkIn', 'desc'));
+      } else if ((bookingDateFrom || bookingDateTo) && bookingDateField === 'checkOut') {
+        if (bookingDateFrom) constraints.push(where('checkOut', '>=', bookingDateFrom));
+        if (bookingDateTo) constraints.push(where('checkOut', '<=', bookingDateTo));
+        constraints.push(orderBy('checkOut', 'desc'));
+      } else {
+        if ((bookingDateFrom || bookingDateTo) && bookingDateField === 'createdAt') {
+          if (bookingDateFrom) constraints.push(where('createdAt', '>=', `${bookingDateFrom}T00:00:00`));
+          if (bookingDateTo) constraints.push(where('createdAt', '<=', `${bookingDateTo}T23:59:59`));
+        }
+        constraints.push(orderBy('createdAt', 'desc'));
+      }
+      return query(base, ...constraints);
+    },
+    mapDoc: (d) => {
+      const raw = d.data() as Partial<Booking>;
+      return { ...raw, bookingMode: raw.bookingMode || 'daily' } as Booking;
+    },
+  });
+
+  const hotBookingById = useMemo(() => new Map(bookings.map((b) => [b.id, b])), [bookings]);
+
+  const displayedServerBookings = useMemo(() => {
+    const qNorm = normalizeVietnamese(searchText);
+    const qDigits = normalizePhone(searchText);
+    const merged = bookingsServerPag.items.map((b) => hotBookingById.get(b.id) || b);
+    return merged.filter((b) => {
+      if (rentalModeFilter !== 'all') {
+        const isHourly = b.bookingMode === 'hourly';
+        const isMonthly = !isHourly && (b.nights || 0) >= 28;
+        if (rentalModeFilter === 'hourly' && !isHourly) return false;
+        if (rentalModeFilter === 'monthly' && !isMonthly) return false;
+        if (rentalModeFilter === 'daily' && (isHourly || isMonthly)) return false;
+      }
+      if (bookingPaymentFilter !== 'all') {
+        const rem = Math.max(0, getBookingGuestBalance(b));
+        if (bookingPaymentFilter === 'unpaid' && !(rem > 0)) return false;
+        if (bookingPaymentFilter === 'paid' && rem !== 0) return false;
+      }
+      if (onlyAsmAlert && !b.hasPendingAsm && !b.hasStayPermitAlert) return false;
+      if (qNorm) {
+        const haystacks = [
+          b.bookingCode,
+          b.roomNumber,
+          `P.${b.roomNumber}`,
+          b.primaryGuestName,
+          b.primaryGuestNormalizedName,
+          b.primaryGuestPhone,
+          b.primaryGuestIdNumber,
+          b.otaBookingRef || '',
+          b.groupName || '',
+          ...(b.occupants || []).flatMap((o) => [o.fullName, o.phone, o.idNumber]),
+        ];
+        const matched = haystacks.some((h) => {
+          const hn = normalizeVietnamese(h);
+          if (hn.includes(qNorm)) return true;
+          if (qDigits.length >= 3 && normalizePhone(h).includes(qDigits)) return true;
+          return false;
+        });
+        if (!matched) return false;
+      }
+      return true;
+    });
+  }, [
+    bookingsServerPag.items,
+    hotBookingById,
+    searchText,
+    rentalModeFilter,
+    bookingPaymentFilter,
+    onlyAsmAlert,
+  ]);
+
+  // M2: Server-Side Cursor Pagination for Groups (limit 20) + fetch only bookings of current page groups
+  const groupsServerPag = useFirestoreCursorPagination<typeof groups[number]>({
+    enabled: subTab === 'groups',
+    filterHash: `groups|${groups.length}`,
+    defaultPageSize: 20,
+    buildBaseQuery: () => query(collection(db, 'booking_groups'), orderBy('createdAt', 'desc')),
+    mapDoc: (d) => d.data() as typeof groups[number],
+  });
+
+  const [pagedGroupBookings, setPagedGroupBookings] = useState<Booking[]>([]);
+  useEffect(() => {
+    if (subTab !== 'groups' || groupsServerPag.items.length === 0) {
+      setPagedGroupBookings([]);
+      return;
+    }
+    let cancelled = false;
+    const gIds = groupsServerPag.items.map((g) => g.id).filter(Boolean);
+    (async () => {
+      const fetched: Booking[] = [];
+      for (let i = 0; i < gIds.length; i += 10) {
+        const chunk = gIds.slice(i, i + 10);
+        const snap = await getDocs(
+          query(collection(db, 'bookings'), where('groupId', 'in', chunk))
+        );
+        snap.forEach((d) => {
+          const raw = d.data() as Partial<Booking>;
+          fetched.push({ ...raw, bookingMode: raw.bookingMode || 'daily' } as Booking);
+        });
+      }
+      if (!cancelled) setPagedGroupBookings(fetched);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [subTab, groupsServerPag.items]);
+
+  const displayedServerGroups = useMemo(() => {
+    const bookingsByGroup = new Map<string, Booking[]>();
+    for (const b of pagedGroupBookings) {
+      const merged = hotBookingById.get(b.id) || b;
+      if (!merged.groupId) continue;
+      const arr = bookingsByGroup.get(merged.groupId) || [];
+      arr.push(merged);
+      bookingsByGroup.set(merged.groupId, arr);
+    }
+    const qNorm = normalizeVietnamese(groupSearch);
+    const qDigits = normalizePhone(groupSearch);
+    return groupsServerPag.items
+      .map((g) => {
+        const gBookings = [...(bookingsByGroup.get(g.id) || [])].sort((a, b) =>
+          a.roomNumber.localeCompare(b.roomNumber, undefined, { numeric: true })
+        );
+        const activeGroupBookings = gBookings.filter(
+          (b) => b.status !== 'cancelled' && b.status !== 'no_show'
+        );
+        const hasInHouse = activeGroupBookings.some((b) => b.status === 'in_house');
+        const hasReserved = activeGroupBookings.some((b) => b.status === 'reserved');
+        const totalGross = activeGroupBookings.reduce(
+          (s, b) => s + (b.grossRoomTotal || 0) + (b.serviceTotal || 0) + (b.hourlySurcharge || 0),
+          0
+        );
+        const totalPaid = activeGroupBookings.reduce(
+          (s, b) => s + (b.depositPaid || 0) + (b.guestPaid || 0),
+          0
+        );
+        const balance = Math.max(
+          0,
+          activeGroupBookings.reduce((s, b) => s + Math.max(0, getBookingGuestBalance(b)), 0)
+        );
+        const reservedCount = activeGroupBookings.filter((b) => b.status === 'reserved').length;
+        const cis = activeGroupBookings.map((b) => b.checkIn).filter(Boolean).sort();
+        const cos = activeGroupBookings.map((b) => b.checkOut).filter(Boolean).sort();
+        return {
+          group: g,
+          gBookings,
+          activeGroupBookings,
+          hasInHouse,
+          hasReserved,
+          totalGross,
+          totalPaid,
+          balance,
+          reservedCount,
+          earliestCheckIn: cis[0] || '',
+          latestCheckOut: cos[cos.length - 1] || '',
+        };
+      })
+      .filter((item) => {
+        if (groupStatusFilter === 'active_upcoming' && !item.hasInHouse && !item.hasReserved) return false;
+        if (groupStatusFilter === 'in_house' && !item.hasInHouse) return false;
+        if (groupStatusFilter === 'reserved' && (!item.hasReserved || item.hasInHouse)) return false;
+        if (groupStatusFilter === 'checked_out' && (item.hasInHouse || item.hasReserved)) return false;
+        if (groupPaymentFilter === 'unpaid' && !(item.balance > 0)) return false;
+        if (groupPaymentFilter === 'paid' && item.balance !== 0) return false;
+        if (qNorm) {
+          const hay = [
+            item.group.groupCode,
+            item.group.groupName,
+            item.group.leaderName,
+            item.group.leaderPhone,
+            ...item.gBookings.map((b) => `${b.roomNumber} ${b.bookingCode}`),
+          ];
+          const ok = hay.some(
+            (h) =>
+              normalizeVietnamese(h).includes(qNorm) ||
+              (qDigits.length >= 3 && normalizePhone(h).includes(qDigits))
+          );
+          if (!ok) return false;
+        }
+        return true;
+      });
+  }, [
+    groupsServerPag.items,
+    pagedGroupBookings,
+    hotBookingById,
+    groupStatusFilter,
+    groupPaymentFilter,
+    groupSearch,
+  ]);
+
+  // M2: Server-Side Cursor Pagination for Guests (limit 25 + searchTokens)
+  const guestPrimaryToken = extractPrimarySearchToken(guestSearch);
+  const guestsServerPag = useFirestoreCursorPagination<Guest>({
+    enabled: subTab === 'asm_guests',
+    filterHash: `${guestPrimaryToken || ''}|${guestCountryFilter}|${guestGroupFilter}|${guests.length}`,
+    defaultPageSize: 25,
+    buildBaseQuery: () => {
+      const base = collection(db, 'guests');
+      if (guestPrimaryToken) {
+        return query(
+          base,
+          where('searchTokens', 'array-contains', guestPrimaryToken),
+          orderBy('updatedAt', 'desc')
+        );
+      }
+      if (guestCountryFilter) {
+        return query(
+          base,
+          where('nationality', '==', normalizeCountryCode(guestCountryFilter)),
+          orderBy('updatedAt', 'desc')
+        );
+      }
+      if (guestGroupFilter !== 'all' && guestGroupFilter !== '__UNGROUPED__') {
+        return query(
+          base,
+          where('customerGroupId', '==', guestGroupFilter),
+          orderBy('updatedAt', 'desc')
+        );
+      }
+      return query(base, orderBy('updatedAt', 'desc'));
+    },
+    mapDoc: (d) => d.data() as Guest,
+  });
+
+  const displayedServerGuests = useMemo(() => {
+    const qNorm = normalizeVietnamese(guestSearch);
+    const qDigits = normalizePhone(guestSearch);
+    return guestsServerPag.items.filter((g) => {
+      if (guestGroupFilter === '__UNGROUPED__') {
+        if (g.customerGroupId && customerGroupMap.has(g.customerGroupId)) return false;
+      }
+      if (!qNorm) return true;
+      return (
+        (g.normalizedName || normalizeVietnamese(g.fullName)).includes(qNorm) ||
+        (qDigits.length >= 4 && (g.normalizedPhone || normalizePhone(g.phone)).includes(qDigits)) ||
+        (g.idNumber || '').toLowerCase().includes(qNorm)
+      );
+    });
+  }, [guestsServerPag.items, guestGroupFilter, customerGroupMap, guestSearch]);
+
   const bookingsPag = usePagination(
     filteredBookings,
     `${searchText}|${statusFilter}|${sourceFilter}|${roomFilter}|${rentalModeFilter}|${bookingPaymentFilter}|${bookingDateField}|${bookingDateFrom}|${bookingDateTo}|${bookingSort}|${onlyAsmAlert}`,
@@ -798,6 +1071,9 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
                   placeholder="Tìm mã đơn (LIK00848), P.202, tên khách, SĐT, CCCD, tên đoàn..."
                   className="w-full min-h-[40px] sm:min-h-0 sm:h-9 pl-9 pr-3 rounded-lg border border-[#E5E2DC] text-[13px] focus:outline-none focus:border-[#0F5132]"
                 />
+                <span className="block text-[10px] text-[#8A847C] mt-0.5 pl-1">
+                  Tìm theo mã đơn, SĐT, số phòng hoặc họ/tên không dấu
+                </span>
               </div>
 
               <div className="lg:col-span-3">
@@ -1056,14 +1332,26 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F1EFEA]">
-                {filteredBookings.length === 0 ? (
+                {bookingsServerPag.loading && displayedServerBookings.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-10 text-center text-[#8A847C]">
+                      Đang tải danh sách đơn đặt phòng từ Firestore...
+                    </td>
+                  </tr>
+                ) : bookingsServerPag.error ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-[#B91C1C]">
+                      {bookingsServerPag.error}
+                    </td>
+                  </tr>
+                ) : displayedServerBookings.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="px-4 py-10 text-center text-[#8A847C]">
                       Không tìm thấy đơn đặt phòng nào khớp điều kiện lọc.
                     </td>
                   </tr>
                 ) : (
-                  bookingsPag.pageItems.map((b) => {
+                  displayedServerBookings.map((b) => {
                     const balance = getBookingGuestBalance(b);
                     return (
                       <tr
@@ -1186,15 +1474,15 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
                   })
                 )}
               </tbody>
-              {filteredBookings.length > 0 && (() => {
+              {displayedServerBookings.length > 0 && (() => {
                 // v2.2.1 #9: Exclude cancelled & no_show from totals; display forfeited cancellation fees separately
-                const activeRows = filteredBookings.filter(
+                const activeRows = displayedServerBookings.filter(
                   (b) => b.status !== 'cancelled' && b.status !== 'no_show'
                 );
-                const forfeitedFeeSum = filteredBookings
+                const forfeitedFeeSum = displayedServerBookings
                   .filter((b) => b.depositResolutionStatus === 'forfeited_fee')
                   .reduce((s, b) => s + (b.forfeitedFeeAmount || 0), 0);
-                const excludedCount = filteredBookings.length - activeRows.length;
+                const excludedCount = displayedServerBookings.length - activeRows.length;
                 return (
                   <tfoot className="bg-[#FAF9F6] border-t border-[#E7E3DA] font-semibold text-[12px]">
                     <tr>
@@ -1244,13 +1532,17 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
             </table>
           </div>
 
-          <PaginationBar
+          <ServerCursorPaginationBar
             testId="bookings-pagination"
-            page={bookingsPag.page}
-            pageSize={bookingsPag.pageSize}
-            totalItems={bookingsPag.totalItems}
-            onPageChange={bookingsPag.setPage}
-            onPageSizeChange={bookingsPag.setPageSize}
+            page={bookingsServerPag.page}
+            pageSize={bookingsServerPag.pageSize}
+            itemCount={displayedServerBookings.length}
+            hasMore={bookingsServerPag.hasMore}
+            loading={bookingsServerPag.loading}
+            onFirst={bookingsServerPag.goFirst}
+            onPrev={bookingsServerPag.goPrev}
+            onNext={bookingsServerPag.goNext}
+            onPageSizeChange={bookingsServerPag.setPageSize}
           />
         </div>
       )}
@@ -1407,7 +1699,7 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
             </div>
           ) : (
             <>
-              {groupsPag.pageItems.map((item) => {
+              {displayedServerGroups.map((item) => {
                 const {
                   group: g,
                   gBookings,
@@ -1559,14 +1851,18 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
                 );
               })}
 
-              <PaginationBar
+              <ServerCursorPaginationBar
                 testId="groups-pagination"
-                page={groupsPag.page}
-                pageSize={groupsPag.pageSize}
+                page={groupsServerPag.page}
+                pageSize={groupsServerPag.pageSize}
                 pageSizeOptions={[10, 20, 50]}
-                totalItems={groupsPag.totalItems}
-                onPageChange={groupsPag.setPage}
-                onPageSizeChange={groupsPag.setPageSize}
+                itemCount={displayedServerGroups.length}
+                hasMore={groupsServerPag.hasMore}
+                loading={groupsServerPag.loading}
+                onFirst={groupsServerPag.goFirst}
+                onPrev={groupsServerPag.goPrev}
+                onNext={groupsServerPag.goNext}
+                onPageSizeChange={groupsServerPag.setPageSize}
               />
             </>
           )}
@@ -1736,7 +2032,8 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
                   type="text"
                   value={guestSearch}
                   onChange={(e) => setGuestSearch(e.target.value)}
-                  placeholder="Tìm tên, SĐT, CCCD, quốc tịch..."
+                  data-testid="guests-search-input"
+                  placeholder="Tìm tên, SĐT, CCCD (không dấu)..."
                   className="min-h-[40px] sm:min-h-0 sm:h-8 px-3 rounded-lg border border-[#E5E2DC] text-[12px] w-full sm:w-56"
                 />
                 <button
@@ -1792,7 +2089,19 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F1EFEA]">
-                  {guestsPag.pageItems.map((g) => {
+                  {guestsServerPag.loading && displayedServerGuests.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-3 py-8 text-center text-[#8A847C]">
+                        Đang tải hồ sơ khách hàng từ Firestore...
+                      </td>
+                    </tr>
+                  ) : guestsServerPag.error ? (
+                    <tr>
+                      <td colSpan={7} className="px-3 py-6 text-center text-[#B91C1C]">
+                        {guestsServerPag.error}
+                      </td>
+                    </tr>
+                  ) : displayedServerGuests.map((g) => {
                     const isSysWalkIn = g.id === WALK_IN_DEFAULT_GUEST_ID || g.isSystemDefault;
                     const assignedGroup = g.customerGroupId
                       ? customerGroupMap.get(g.customerGroupId)
@@ -1893,13 +2202,17 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
               </table>
             </div>
 
-            <PaginationBar
+            <ServerCursorPaginationBar
               testId="guests-pagination"
-              page={guestsPag.page}
-              pageSize={guestsPag.pageSize}
-              totalItems={guestsPag.totalItems}
-              onPageChange={guestsPag.setPage}
-              onPageSizeChange={guestsPag.setPageSize}
+              page={guestsServerPag.page}
+              pageSize={guestsServerPag.pageSize}
+              itemCount={displayedServerGuests.length}
+              hasMore={guestsServerPag.hasMore}
+              loading={guestsServerPag.loading}
+              onFirst={guestsServerPag.goFirst}
+              onPrev={guestsServerPag.goPrev}
+              onNext={guestsServerPag.goNext}
+              onPageSizeChange={guestsServerPag.setPageSize}
             />
           </div>
         </div>
