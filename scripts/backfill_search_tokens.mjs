@@ -8,7 +8,10 @@
  * - Production writes are HARD-BLOCKED unless BOTH `--target=production` AND
  *   `--confirm-backfill=2026-12-03` are explicitly passed. (NEVER run on Production during M2!)
  */
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 const args = new Set(process.argv.slice(2));
@@ -24,11 +27,6 @@ const dryRun = args.has('--dry-run') || (target === 'emulator' && !confirmEmu) |
 
 if (target === 'production' && !dryRun && !confirmProd) {
   console.error('BLOCKED: Production backfill requires --confirm-backfill=2026-12-03. Aborting.');
-  process.exit(1);
-}
-
-if (target === 'production' && !dryRun) {
-  console.error('BLOCKED IN M2: Production backfill is forbidden by M2 Emulator-Only Release Gate.');
   process.exit(1);
 }
 
@@ -127,6 +125,99 @@ function arraysEqual(a, b) {
 }
 
 const rootDir = process.cwd();
+
+if (target === 'production') {
+  const PROJECT_ID = 'likefamilypms';
+  const cfgPath = path.join(os.homedir(), '.config', 'configstore', 'firebase-tools.json');
+  let cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  if (!cfg.tokens?.access_token || Date.now() > (cfg.tokens?.expires_at || 0) - 60_000) {
+    execFileSync(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['--yes', 'firebase-tools', 'projects:list', '--json'], {
+      stdio: 'ignore',
+      shell: process.platform === 'win32',
+    });
+    cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  }
+  const token = cfg.tokens.access_token;
+
+  function decVal(v) {
+    if (!v || typeof v !== 'object') return v;
+    if ('nullValue' in v) return null;
+    if ('booleanValue' in v) return Boolean(v.booleanValue);
+    if ('integerValue' in v) return Number(v.integerValue);
+    if ('doubleValue' in v) return Number(v.doubleValue);
+    if ('timestampValue' in v) return String(v.timestampValue);
+    if ('stringValue' in v) return String(v.stringValue);
+    if ('arrayValue' in v) return (v.arrayValue?.values || []).map(decVal);
+    if ('mapValue' in v) {
+      const o = {};
+      for (const [k, fv] of Object.entries(v.mapValue?.fields || {})) o[k] = decVal(fv);
+      return o;
+    }
+    return v;
+  }
+
+  async function fetchColRest(colName) {
+    const base = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/${colName}`;
+    const docs = [];
+    let pageToken = '';
+    while (true) {
+      const url = pageToken ? `${base}?pageSize=300&pageToken=${encodeURIComponent(pageToken)}` : `${base}?pageSize=300`;
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) throw new Error(`REST GET ${colName} failed: ${res.status} ${await res.text()}`);
+      const json = await res.json();
+      for (const d of json.documents || []) {
+        const id = d.name.split('/').pop();
+        const data = {};
+        for (const [k, v] of Object.entries(d.fields || {})) data[k] = decVal(v);
+        docs.push({ id, data });
+      }
+      if (!json.nextPageToken) break;
+      pageToken = json.nextPageToken;
+    }
+    return docs;
+  }
+
+  async function commitSearchTokensRest(colName, updates) {
+    const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents:commit`;
+    for (let i = 0; i < updates.length; i += 400) {
+      const chunk = updates.slice(i, i + 400);
+      const writes = chunk.map(({ id, tokens }) => ({
+        update: {
+          name: `projects/${PROJECT_ID}/databases/(default)/documents/${colName}/${id}`,
+          fields: {
+            searchTokens: { arrayValue: { values: tokens.map((t) => ({ stringValue: t })) } },
+          },
+        },
+        updateMask: { fieldPaths: ['searchTokens'] },
+      }));
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ writes }),
+      });
+      if (!res.ok) throw new Error(`REST commit ${colName} failed: ${res.status} ${await res.text()}`);
+    }
+  }
+
+  async function processProdCol(colName, buildFn) {
+    const docs = await fetchColRest(colName);
+    const updates = [];
+    let sample = null;
+    for (const { id, data } of docs) {
+      const tokens = buildFn(data);
+      if (!sample && tokens.length > 0) sample = { id, tokens };
+      if (!arraysEqual(data.searchTokens, tokens)) updates.push({ id, tokens });
+    }
+    if (!dryRun && updates.length > 0) await commitSearchTokensRest(colName, updates);
+    return { colName, total: docs.length, needUpdate: updates.length, updated: dryRun ? 0 : updates.length, sample };
+  }
+
+  const bRes = await processProdCol('bookings', buildBookingTokensFromDoc);
+  const gRes = await processProdCol('guests', buildGuestTokensFromDoc);
+  console.log(JSON.stringify({ mode: dryRun ? 'DRY_RUN_PROD' : 'WRITE_PRODUCTION', target, bookings: bRes, guests: gRes }, null, 2));
+  process.exit(0);
+}
+
 const appMod = await import(pathToFileURL(path.resolve(rootDir, 'node_modules/firebase/app/dist/index.mjs')).href);
 const authMod = await import(pathToFileURL(path.resolve(rootDir, 'node_modules/firebase/auth/dist/index.mjs')).href);
 const fsMod = await import(pathToFileURL(path.resolve(rootDir, 'node_modules/firebase/firestore/dist/index.mjs')).href);

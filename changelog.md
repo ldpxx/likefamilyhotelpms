@@ -7,6 +7,14 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.2] - 03/12/2026 (Production Release: Hoàn tất lộ trình tối ưu dữ liệu M0 → M4 trên `https://likefamilypms.web.app`)
+
+### Released
+- **Sao lưu nóng tiền phát hành (`backups/pre_m2_m4_release_2026-12-03/` & `G:\Backups\LikeFamilyPMS\pre_m2_m4_release_2026-12-03/`):** `3.057` documents, xác minh SHA-256 hợp lệ 100%.
+- **Firestore Rules & 14 Composite Indexes:** Đã deploy lên `likefamilypms` và xác nhận `14/14` indexes đạt trạng thái **READY**.
+- **Backfill & Khởi tạo Production:** Backfill `searchTokens` cho `962` `bookings` & `580` `guests`; khởi tạo `12` documents `monthly_summaries/2026-01..2026-12`; giữ nguyên 100% ảnh `guest_documents` (`2` docs).
+- **Firebase Hosting & Hậu kiểm:** Đã deploy lên `https://likefamilypms.web.app` (HTTP `200` trên `/` & `/superadmin`, truy vấn `searchTokens` `lik00842` trúng đích).
+
 ## [2.2.2] - 03/12/2026 (Milestone 4: Storage Governance, Sao lưu 2 luồng & Safe Pruning — Emulator-Only)
 
 ### Added

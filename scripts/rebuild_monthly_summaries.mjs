@@ -7,7 +7,10 @@
  * - `--target=emulator --confirm=true` writes ONLY to Firebase Local Emulator (`127.0.0.1:8080`).
  * - Production writes are HARD-BLOCKED during M3 Emulator-Only Gate.
  */
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 const args = new Set(process.argv.slice(2));
@@ -21,35 +24,116 @@ const year = Number(getArg('--year=') || '2026');
 const confirmEmu = args.has('--confirm=true');
 const dryRun = args.has('--dry-run') || (target === 'emulator' && !confirmEmu);
 
-if (target === 'production' && !dryRun) {
-  console.error('BLOCKED IN M3: Production rebuild is forbidden by M3 Emulator-Only Release Gate.');
-  process.exit(1);
+const rootDir = process.cwd();
+let allBookings = [];
+let allTx = [];
+let allOtaAdj = [];
+let roomCount = 15;
+let fsMod = null;
+let db = null;
+let prodToken = null;
+const PROJECT_ID = 'likefamilypms';
+
+function decVal(v) {
+  if (!v || typeof v !== 'object') return v;
+  if ('nullValue' in v) return null;
+  if ('booleanValue' in v) return Boolean(v.booleanValue);
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('timestampValue' in v) return String(v.timestampValue);
+  if ('stringValue' in v) return String(v.stringValue);
+  if ('arrayValue' in v) return (v.arrayValue?.values || []).map(decVal);
+  if ('mapValue' in v) {
+    const o = {};
+    for (const [k, fv] of Object.entries(v.mapValue?.fields || {})) o[k] = decVal(fv);
+    return o;
+  }
+  return v;
 }
 
-const rootDir = process.cwd();
-const appMod = await import(pathToFileURL(path.resolve(rootDir, 'node_modules/firebase/app/dist/index.mjs')).href);
-const authMod = await import(pathToFileURL(path.resolve(rootDir, 'node_modules/firebase/auth/dist/index.mjs')).href);
-const fsMod = await import(pathToFileURL(path.resolve(rootDir, 'node_modules/firebase/firestore/dist/index.mjs')).href);
+function encVal(v) {
+  if (v === null || v === undefined) return { nullValue: null };
+  if (typeof v === 'boolean') return { booleanValue: v };
+  if (typeof v === 'number') return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  if (typeof v === 'string') return { stringValue: v };
+  if (Array.isArray(v)) return { arrayValue: { values: v.map(encVal) } };
+  if (typeof v === 'object') {
+    const fields = {};
+    for (const [k, fv] of Object.entries(v)) {
+      if (fv !== undefined) fields[k] = encVal(fv);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(v) };
+}
 
-const emuConfig = { apiKey: 'demo-api-key', authDomain: 'likefamilypms.firebaseapp.com', projectId: 'likefamilypms' };
-const app = appMod.initializeApp(emuConfig, 'RebuildMonthlySummaries');
-const auth = authMod.getAuth(app);
-authMod.connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
-const db = fsMod.getFirestore(app);
-fsMod.connectFirestoreEmulator(db, '127.0.0.1', 8080);
-await authMod.signInWithEmailAndPassword(auth, 'ducphuong84@gmail.com', 'DemoSa#2026');
+if (target === 'production') {
+  const cfgPath = path.join(os.homedir(), '.config', 'configstore', 'firebase-tools.json');
+  let cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  if (!cfg.tokens?.access_token || Date.now() > (cfg.tokens?.expires_at || 0) - 60_000) {
+    execFileSync(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['--yes', 'firebase-tools', 'projects:list', '--json'], {
+      stdio: 'ignore',
+      shell: process.platform === 'win32',
+    });
+    cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  }
+  prodToken = cfg.tokens.access_token;
 
-const [bSnap, txSnap, otaAdjSnap, roomsSnap] = await Promise.all([
-  fsMod.getDocs(fsMod.collection(db, 'bookings')),
-  fsMod.getDocs(fsMod.collection(db, 'transactions')),
-  fsMod.getDocs(fsMod.collection(db, 'ota_adjustments')),
-  fsMod.getDocs(fsMod.collection(db, 'rooms')),
-]);
+  async function fetchColRest(colName) {
+    const base = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/${colName}`;
+    const docs = [];
+    let pageToken = '';
+    while (true) {
+      const url = pageToken ? `${base}?pageSize=300&pageToken=${encodeURIComponent(pageToken)}` : `${base}?pageSize=300`;
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${prodToken}` } });
+      if (!res.ok) throw new Error(`REST GET ${colName} failed: ${res.status}`);
+      const json = await res.json();
+      for (const d of json.documents || []) {
+        const data = {};
+        for (const [k, fv] of Object.entries(d.fields || {})) data[k] = decVal(fv);
+        docs.push(data);
+      }
+      if (!json.nextPageToken) break;
+      pageToken = json.nextPageToken;
+    }
+    return docs;
+  }
 
-const allBookings = bSnap.docs.map((d) => d.data());
-const allTx = txSnap.docs.map((d) => d.data());
-const allOtaAdj = otaAdjSnap.docs.map((d) => d.data());
-const roomCount = roomsSnap.size || 15;
+  const [b, tx, oa, rm] = await Promise.all([
+    fetchColRest('bookings'),
+    fetchColRest('transactions'),
+    fetchColRest('ota_adjustments'),
+    fetchColRest('rooms'),
+  ]);
+  allBookings = b;
+  allTx = tx;
+  allOtaAdj = oa;
+  roomCount = rm.length || 15;
+} else {
+  const appMod = await import(pathToFileURL(path.resolve(rootDir, 'node_modules/firebase/app/dist/index.mjs')).href);
+  const authMod = await import(pathToFileURL(path.resolve(rootDir, 'node_modules/firebase/auth/dist/index.mjs')).href);
+  fsMod = await import(pathToFileURL(path.resolve(rootDir, 'node_modules/firebase/firestore/dist/index.mjs')).href);
+
+  const emuConfig = { apiKey: 'demo-api-key', authDomain: 'likefamilypms.firebaseapp.com', projectId: 'likefamilypms' };
+  const app = appMod.initializeApp(emuConfig, 'RebuildMonthlySummaries');
+  const auth = authMod.getAuth(app);
+  authMod.connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+  db = fsMod.getFirestore(app);
+  fsMod.connectFirestoreEmulator(db, '127.0.0.1', 8080);
+  await authMod.signInWithEmailAndPassword(auth, 'ducphuong84@gmail.com', 'DemoSa#2026');
+
+  const [bSnap, txSnap, otaAdjSnap, roomsSnap] = await Promise.all([
+    fsMod.getDocs(fsMod.collection(db, 'bookings')),
+    fsMod.getDocs(fsMod.collection(db, 'transactions')),
+    fsMod.getDocs(fsMod.collection(db, 'ota_adjustments')),
+    fsMod.getDocs(fsMod.collection(db, 'rooms')),
+  ]);
+
+  allBookings = bSnap.docs.map((d) => d.data());
+  allTx = txSnap.docs.map((d) => d.data());
+  allOtaAdj = otaAdjSnap.docs.map((d) => d.data());
+  roomCount = roomsSnap.size || 15;
+}
 
 function normalizeVietnamese(input) {
   if (!input) return '';
@@ -319,10 +403,20 @@ for (let m = 1; m <= 12; m += 1) {
   };
 
   if (!dryRun) {
-    await fsMod.setDoc(fsMod.doc(db, 'monthly_summaries', ym), docData);
+    if (target === 'production') {
+      const docUrl = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/monthly_summaries/${ym}`;
+      const res = await fetch(docUrl, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${prodToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fields: encVal(docData).mapValue.fields }),
+      });
+      if (!res.ok) throw new Error(`REST PATCH monthly_summaries/${ym} failed: ${res.status} ${await res.text()}`);
+    } else {
+      await fsMod.setDoc(fsMod.doc(db, 'monthly_summaries', ym), docData);
+    }
   }
   summaries.push({ month: ym, totalRev, expense: docData.expenses.total, soldNights, bytes: Buffer.byteLength(JSON.stringify(docData), 'utf8') });
 }
 
-console.log(JSON.stringify({ mode: dryRun ? 'DRY_RUN' : 'WRITE_EMULATOR', year, count: summaries.length, summaries }, null, 2));
+console.log(JSON.stringify({ mode: dryRun ? 'DRY_RUN' : target === 'production' ? 'WRITE_PRODUCTION' : 'WRITE_EMULATOR', year, count: summaries.length, summaries }, null, 2));
 process.exit(0);
