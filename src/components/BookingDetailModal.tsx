@@ -70,6 +70,8 @@ import {
   consolidateRoomIntoTarget,
   createOtaPayoutBatch,
   mergeBookingsIntoGroup,
+  rebalanceGroupPayments,
+  recordGroupTransaction,
   recordTransaction,
   removeBookingService,
   transferBookingRoom,
@@ -270,6 +272,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
   const [surchargeNote, setSurchargeNote] = useState('');
 
   // Payment form state
+  const [payScope, setPayScope] = useState<'group' | 'room'>('group');
   const [payAmount, setPayAmount] = useState(0);
   const [payType, setPayType] = useState<'payment' | 'deposit' | 'refund'>('payment');
   const [payMethod, setPayMethod] = useState<PaymentMethod>(
@@ -448,14 +451,20 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
   const scopeIsOtaSettled = scopeHasOtaCollect && scopeOtaPendingDebt === 0;
   const scopeTotalBalance = Math.max(
     0,
-    scopeFinSummaries.reduce((s, f) => s + f.guestBalanceAtHotel, 0)
+    scopeFinSummaries.reduce((s, f) => s + f.rawGuestBalanceAtHotel, 0)
   );
+  const hasGroupImbalance =
+    isMultiRoomGroup &&
+    scopeFinSummaries.some((f) => f.rawGuestBalanceAtHotel < 0) &&
+    scopeFinSummaries.some((f) => f.rawGuestBalanceAtHotel > 0);
 
   const currentBookingFin = getBookingFinancialSummary(
     booking,
     scopeTransactions.filter((t) => t.bookingId === booking.id)
   );
   const guestBalance = currentBookingFin.guestBalanceAtHotel;
+  const isGroupPayMode = isMultiRoomGroup && payScope === 'group';
+  const effectivePayTargetBalance = isGroupPayMode ? scopeTotalBalance : guestBalance;
   const today = todayISO();
   const defaultCiTime = hotelConfig.checkInTime || '14:00';
   const defaultCoTime = hotelConfig.checkOutTime || '12:00';
@@ -686,10 +695,9 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
           payload.checkIn
         )} → ${formatShortDate(payload.checkOut)} · ${formatCurrency(
           payload.newRoomTotal
-        )}${
-          payload.autoRefundOverpaid && payload.overpaidRefundAmount > 0
-            ? ` · Đã hoàn thừa ${formatCurrency(payload.overpaidRefundAmount)}`
-            : ''
+        )}${payload.autoRefundOverpaid && payload.overpaidRefundAmount > 0
+          ? ` · Đã hoàn thừa ${formatCurrency(payload.overpaidRefundAmount)}`
+          : ''
         })`
       );
       setStayModalTarget(null);
@@ -936,30 +944,80 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
       notify('Vui lòng nhập số tiền lớn hơn 0', 'warning');
       return;
     }
+    if (isGroupPayMode && payType === 'refund') {
+      notify('Để hoàn tiền khách, vui lòng chọn từng phòng cụ thể thay vì Cả đoàn', 'warning');
+      return;
+    }
     setBusy(true);
     try {
-      await recordTransaction({
-        booking,
-        type: payType,
-        direction: payType === 'refund' ? 'out' : 'in',
-        category:
-          payType === 'deposit'
-            ? 'Tiền cọc phòng'
-            : payType === 'refund'
-              ? 'Hoàn tiền khách'
-              : 'Thanh toán tiền phòng',
-        amount: payAmount,
-        method: payMethod,
-        note: payNote,
+      if (isGroupPayMode) {
+        const res = await recordGroupTransaction({
+          bookings: metricsScope,
+          transactions: scopeTransactions,
+          groupId: rootBooking.groupId,
+          groupCode: groupRecord?.groupCode || headerCode,
+          type: payType === 'deposit' ? 'deposit' : 'payment',
+          amount: payAmount,
+          method: payMethod,
+          note: payNote,
+          actor,
+          accountingLockDate: hotelConfig.accountingLockDate,
+        });
+        await syncCurrentScopeBookings(res.updatedBookingIds);
+        setPayAmount(0);
+        setPayNote('');
+        notify(
+          res.internalTransferTotal > 0
+            ? `Đã bù trừ nội bộ ${formatCurrency(res.internalTransferTotal)} & ghi thu cả đoàn ${formatCurrency(payAmount)}`
+            : `Đã ghi nhận thu cả đoàn ${formatCurrency(payAmount)}`
+        );
+      } else {
+        await recordTransaction({
+          booking,
+          type: payType,
+          direction: payType === 'refund' ? 'out' : 'in',
+          category:
+            payType === 'deposit'
+              ? 'Tiền cọc phòng'
+              : payType === 'refund'
+                ? 'Hoàn tiền khách'
+                : 'Thanh toán tiền phòng',
+          amount: payAmount,
+          method: payMethod,
+          note: payNote,
+          actor,
+          accountingLockDate: hotelConfig.accountingLockDate,
+        });
+        await syncCurrentScopeBookings([booking.id]);
+        setPayAmount(0);
+        setPayNote('');
+        notify(`Đã ghi nhận giao dịch cho P.${booking.roomNumber}`);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Lỗi ghi nhận giao dịch', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRebalanceGroupPayments = async () => {
+    if (!hasGroupImbalance) return;
+    setBusy(true);
+    try {
+      const res = await rebalanceGroupPayments({
+        bookings: metricsScope,
+        transactions: scopeTransactions,
+        groupId: rootBooking.groupId,
+        groupCode: groupRecord?.groupCode || headerCode,
         actor,
         accountingLockDate: hotelConfig.accountingLockDate,
       });
-      await syncCurrentScopeBookings([booking.id]);
-      setPayAmount(0);
-      setPayNote('');
-      notify(`Đã ghi nhận giao dịch cho P.${booking.roomNumber}`);
+      await syncCurrentScopeBookings(res.updatedBookingIds);
+      notify(
+        `Đã phân bổ lại ${formatCurrency(res.transferredTotal)} giữa các phòng trong đoàn (0đ hoàn tiền)`
+      );
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Lỗi ghi nhận giao dịch', 'error');
+      notify(err instanceof Error ? err.message : 'Lỗi phân bổ lại thanh toán đoàn', 'error');
     } finally {
       setBusy(false);
     }
@@ -2450,11 +2508,10 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                       </div>
                       <div className="mt-1">
                         <span
-                          className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                            scopeIsOtaSettled
-                              ? 'bg-[#E8F3EC] text-[#0F5132]'
-                              : 'bg-[#FFEDD5] text-[#9A3412]'
-                          }`}
+                          className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${scopeIsOtaSettled
+                            ? 'bg-[#E8F3EC] text-[#0F5132]'
+                            : 'bg-[#FFEDD5] text-[#9A3412]'
+                            }`}
                         >
                           {scopeIsOtaSettled ? 'Đã về TK' : 'Chưa đối soát OTA'}
                         </span>
@@ -2467,9 +2524,8 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                     >
                       <div className="text-[11px] text-[#8A847C]">Khách còn thiếu tại KS</div>
                       <div
-                        className={`font-mono-num text-[14px] font-bold mt-0.5 ${
-                          scopeTotalBalance > 0 ? 'text-[#B45309]' : 'text-[#0F5132]'
-                        }`}
+                        className={`font-mono-num text-[14px] font-bold mt-0.5 ${scopeTotalBalance > 0 ? 'text-[#B45309]' : 'text-[#0F5132]'
+                          }`}
                       >
                         {formatCurrency(scopeTotalBalance)}
                       </div>
@@ -2546,9 +2602,8 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                   >
                     <div className="text-[11px] text-[#8A847C]">Còn thiếu</div>
                     <div
-                      className={`font-mono-num text-[14px] font-bold mt-0.5 ${
-                        scopeTotalBalance > 0 ? 'text-[#B45309]' : 'text-[#0F5132]'
-                      }`}
+                      className={`font-mono-num text-[14px] font-bold mt-0.5 ${scopeTotalBalance > 0 ? 'text-[#B45309]' : 'text-[#0F5132]'
+                        }`}
                     >
                       {formatCurrency(scopeTotalBalance)}
                     </div>
@@ -2556,25 +2611,77 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                 </div>
               )}
 
-              {/* Room selector for recording payment when multi-room group */}
+              {/* Room / Group selector for recording payment when multi-room group */}
               {isMultiRoomGroup && (
-                <div className="flex flex-wrap items-center gap-1.5 bg-white border border-[#E7E3DA] rounded-xl p-2">
-                  <span className="text-[11px] font-medium text-[#8A847C] px-1">
-                    Ghi thu cho phòng:
-                  </span>
-                  {groupSiblings.map((rb) => (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-1.5 bg-white border border-[#E7E3DA] rounded-xl p-2">
+                    <span className="text-[11px] font-medium text-[#8A847C] px-1">
+                      Ghi thu cho phòng:
+                    </span>
                     <button
-                      key={rb.id}
                       type="button"
-                      onClick={() => setSelectedRoomId(rb.id)}
-                      className={`min-h-[34px] px-2.5 rounded-lg text-[12px] font-mono-num font-semibold ${rb.id === booking.id
-                        ? 'bg-[#0F5132] text-white'
-                        : 'bg-[#FAF9F6] text-[#57534E] border border-[#E7E3DA]'
-                        }`}
+                      data-testid="pay-scope-group-btn"
+                      onClick={() => setPayScope('group')}
+                      className={`min-h-[34px] px-2.5 rounded-lg text-[12px] font-mono-num font-semibold ${
+                        payScope === 'group'
+                          ? 'bg-[#0F5132] text-white'
+                          : 'bg-[#FAF9F6] text-[#57534E] border border-[#E7E3DA]'
+                      }`}
                     >
-                      P.{rb.roomNumber} ({formatCurrency(Math.max(0, getBookingGuestBalance(rb)))})
+                      Cả đoàn ({formatCurrency(scopeTotalBalance)})
                     </button>
-                  ))}
+                    {groupSiblings.map((rb) => {
+                      const rbFin = getBookingFinancialSummary(
+                        rb,
+                        scopeTransactions.filter((t) => t.bookingId === rb.id)
+                      );
+                      const isSelected = payScope === 'room' && rb.id === booking.id;
+                      const isOverpaid = rbFin.rawGuestBalanceAtHotel < 0;
+                      const label = isOverpaid
+                        ? `P.${rb.roomNumber} (Dư ${formatCurrency(-rbFin.rawGuestBalanceAtHotel)})`
+                        : `P.${rb.roomNumber} (${formatCurrency(rbFin.guestBalanceAtHotel)})`;
+                      return (
+                        <button
+                          key={rb.id}
+                          type="button"
+                          data-testid={`pay-scope-room-${rb.roomNumber}`}
+                          onClick={() => {
+                            setPayScope('room');
+                            setSelectedRoomId(rb.id);
+                          }}
+                          className={`min-h-[34px] px-2.5 rounded-lg text-[12px] font-mono-num font-semibold ${
+                            isSelected
+                              ? 'bg-[#0F5132] text-white'
+                              : isOverpaid
+                                ? 'bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]'
+                                : 'bg-[#FAF9F6] text-[#57534E] border border-[#E7E3DA]'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {hasGroupImbalance && (
+                    <div
+                      data-testid="group-imbalance-banner"
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[12px] text-[#92400E]"
+                    >
+                      <span>
+                        Có phòng thu dư và phòng còn thiếu trong đoàn. Có thể phân bổ lại nội bộ (0đ hoàn tiền).
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="rebalance-group-payments-btn"
+                        disabled={busy}
+                        onClick={() => void handleRebalanceGroupPayments()}
+                        className="h-7 px-2.5 rounded-lg bg-[#0F5132] hover:bg-[#0B3D26] text-white text-[11px] font-semibold shrink-0 disabled:opacity-40"
+                      >
+                        Phân bổ lại giữa các phòng
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -2584,22 +2691,27 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                 className="rounded-2xl border border-[#E7E3DA] bg-white p-4 space-y-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#1C1B18]">
+                  <div
+                    data-testid="payment-form-title"
+                    className="flex items-center gap-1.5 text-[13px] font-semibold text-[#1C1B18]"
+                  >
                     <CreditCard className="w-4 h-4 text-[#0F5132]" />
-                    Thu tiền / Đặt cọc / Hoàn tiền (P.{booking.roomNumber})
+                    {isGroupPayMode
+                      ? `Thu tiền / Đặt cọc / Hoàn tiền (Cả đoàn — ${metricsScope.length} phòng)`
+                      : `Thu tiền / Đặt cọc / Hoàn tiền (P.${booking.roomNumber})`}
                   </div>
-                  {guestBalance > 0 && (
+                  {effectivePayTargetBalance > 0 && (
                     <div className="flex items-center gap-1.5 text-[11px]">
                       <button
                         type="button"
-                        onClick={() => setPayAmount(Math.round(guestBalance * 0.5))}
+                        onClick={() => setPayAmount(Math.round(effectivePayTargetBalance * 0.5))}
                         className="h-7 px-2 rounded-md border border-[#E7E3DA] bg-[#FAF9F6] font-mono-num font-medium"
                       >
                         50%
                       </button>
                       <button
                         type="button"
-                        onClick={() => setPayAmount(guestBalance)}
+                        onClick={() => setPayAmount(effectivePayTargetBalance)}
                         className="h-7 px-2 rounded-md bg-[#E8F3EC] text-[#0F5132] font-mono-num font-semibold"
                       >
                         100%
@@ -2630,10 +2742,10 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                   <input
                     type="number"
                     min={0}
-                    step={10000}
+                    step={1}
                     value={payAmount || ''}
                     onChange={(e) => setPayAmount(Number(e.target.value) || 0)}
-                    placeholder={`Còn thiếu: ${Math.max(0, guestBalance)}`}
+                    placeholder={`Còn thiếu: ${Math.max(0, effectivePayTargetBalance)}`}
                     className="min-h-[40px] sm:h-9 px-3 rounded-lg border border-[#E7E3DA] bg-white text-[13px] font-mono-num"
                   />
                   <select
@@ -2663,7 +2775,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                   className="w-full h-9 px-3 rounded-lg border border-[#E7E3DA] bg-white text-[12px]"
                 />
 
-                {showInlineQr && guestBalance > 0 && vietQrUrl && (
+                {showInlineQr && effectivePayTargetBalance > 0 && vietQrUrl && (
                   <div className="pt-3 flex flex-col items-center gap-1.5 border-t border-[#E7E3DA] text-center">
                     <img
                       src={vietQrUrl}
@@ -2672,10 +2784,10 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                     />
                     <span className="text-[12px] font-mono-num font-semibold text-[#1C1B18]">
                       {hotelConfig.bankAccount.bankId} • {hotelConfig.bankAccount.accountNo} •{' '}
-                      {formatCurrency(Math.max(0, payAmount || guestBalance))}
+                      {formatCurrency(Math.max(0, payAmount || effectivePayTargetBalance))}
                     </span>
                     <span className="text-[11px] font-mono-num text-[#57534E]">
-                      ND: THANH TOAN {booking.bookingCode} P{booking.roomNumber}
+                      ND: THANH TOAN {isGroupPayMode ? headerCode : `${booking.bookingCode} P${booking.roomNumber}`}
                     </span>
                   </div>
                 )}
@@ -2739,6 +2851,8 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                           {isAdmin &&
                             tx.type !== 'reclassification_in' &&
                             tx.type !== 'reclassification_out' &&
+                            tx.type !== 'internal_transfer_in' &&
+                            tx.type !== 'internal_transfer_out' &&
                             tx.type !== 'reversal' && (
                               <button
                                 type="button"

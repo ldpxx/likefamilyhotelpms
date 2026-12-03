@@ -63,6 +63,7 @@ import {
 import {
   buildDailyRates,
   computeOccupantFlags,
+  getBookingFinancialSummary,
   diffDays,
   formatDateVN,
   generateCode,
@@ -2683,6 +2684,411 @@ export async function recordTransaction(params: {
   });
 
   return tx;
+}
+
+interface GroupRoomBalanceState {
+  booking: Booking;
+  depositPaid: number;
+  guestPaid: number;
+  rawBalance: number; // > 0 means deficit, < 0 means surplus
+}
+
+function buildGroupRoomStates(
+  bookings: Booking[],
+  transactions: Transaction[]
+): GroupRoomBalanceState[] {
+  const active = bookings
+    .filter((b) => b.status !== 'cancelled' && b.status !== 'no_show')
+    .sort((a, b) => a.roomNumber.localeCompare(b.roomNumber, undefined, { numeric: true }));
+
+  return active.map((b) => {
+    const bTxs = transactions.filter((t) => t.bookingId === b.id);
+    const fin = getBookingFinancialSummary(b, bTxs);
+    return {
+      booking: b,
+      depositPaid: fin.depositPaid,
+      guestPaid: fin.guestPaid,
+      rawBalance: fin.rawGuestBalanceAtHotel,
+    };
+  });
+}
+
+/**
+ * Rebalances overpaid rooms against underpaid rooms within the same group using
+ * internal_transfer_out / internal_transfer_in pairs.
+ * NEVER creates refund transactions or virtual cash flows.
+ */
+export async function rebalanceGroupPayments(params: {
+  bookings: Booking[];
+  transactions: Transaction[];
+  groupId?: string | null;
+  groupCode?: string | null;
+  date?: string;
+  accountingLockDate?: string | null;
+  actor: ActorInfo;
+}): Promise<{
+  transferredTotal: number;
+  transfers: Array<{ fromRoom: string; toRoom: string; amount: number }>;
+  updatedBookingIds: string[];
+}> {
+  const now = new Date().toISOString();
+  const txDate = params.date || todayISO();
+  assertPeriodOpen(txDate, params.accountingLockDate);
+
+  const states = buildGroupRoomStates(params.bookings, params.transactions);
+  const surplusRooms = states.filter((s) => s.rawBalance < 0);
+  const deficitRooms = states.filter((s) => s.rawBalance > 0);
+
+  if (surplusRooms.length === 0 || deficitRooms.length === 0) {
+    return { transferredTotal: 0, transfers: [], updatedBookingIds: [] };
+  }
+
+  const batch = writeBatch(db);
+  const transfers: Array<{ fromRoom: string; toRoom: string; amount: number }> = [];
+  const relatedTxIds: string[] = [];
+  const touchedIds = new Set<string>();
+  let transferredTotal = 0;
+
+  let sIdx = 0;
+  let dIdx = 0;
+  while (sIdx < surplusRooms.length && dIdx < deficitRooms.length) {
+    const src = surplusRooms[sIdx];
+    const dst = deficitRooms[dIdx];
+    const avail = Math.max(0, -src.rawBalance);
+    const need = Math.max(0, dst.rawBalance);
+    const amt = Math.min(avail, need);
+
+    if (amt <= 0) {
+      if (avail <= 0) sIdx++;
+      if (need <= 0) dIdx++;
+      continue;
+    }
+
+    const outId = generateId('tx');
+    const inId = generateId('tx');
+    const txOut: Transaction = {
+      id: outId,
+      bookingId: src.booking.id,
+      bookingCode: src.booking.bookingCode,
+      roomNumber: src.booking.roomNumber,
+      groupId: params.groupId || src.booking.groupId || null,
+      type: 'internal_transfer_out',
+      direction: 'out',
+      category: `Kết chuyển nội bộ sang P.${dst.booking.roomNumber}`,
+      amount: amt,
+      method: 'bank_transfer',
+      date: txDate,
+      status: 'active',
+      createdAt: now,
+      createdByUid: params.actor.uid,
+      createdByName: params.actor.name,
+      note: `Điều chuyển nội bộ đoàn ${params.groupCode || ''} từ P.${src.booking.roomNumber} sang P.${dst.booking.roomNumber} (không sinh hoàn tiền)`.trim(),
+    };
+    const txIn: Transaction = {
+      id: inId,
+      bookingId: dst.booking.id,
+      bookingCode: dst.booking.bookingCode,
+      roomNumber: dst.booking.roomNumber,
+      groupId: params.groupId || dst.booking.groupId || null,
+      type: 'internal_transfer_in',
+      direction: 'in',
+      category: `Nhận kết chuyển nội bộ từ P.${src.booking.roomNumber}`,
+      amount: amt,
+      method: 'bank_transfer',
+      date: txDate,
+      status: 'active',
+      createdAt: now,
+      createdByUid: params.actor.uid,
+      createdByName: params.actor.name,
+      note: `Nhận điều chuyển nội bộ đoàn ${params.groupCode || ''} từ P.${src.booking.roomNumber} (không sinh hoàn tiền)`.trim(),
+    };
+
+    batch.set(doc(db, 'transactions', outId), txOut);
+    batch.set(doc(db, 'transactions', inId), txIn);
+    relatedTxIds.push(outId, inId);
+
+    const nextSrcPaid = applyPaymentDelta(
+      { depositPaid: src.depositPaid, guestPaid: src.guestPaid },
+      'transfer_out',
+      amt
+    );
+    src.depositPaid = nextSrcPaid.depositPaid;
+    src.guestPaid = nextSrcPaid.guestPaid;
+    src.rawBalance += amt;
+
+    dst.guestPaid += amt;
+    dst.rawBalance -= amt;
+
+    touchedIds.add(src.booking.id);
+    touchedIds.add(dst.booking.id);
+    transfers.push({
+      fromRoom: src.booking.roomNumber,
+      toRoom: dst.booking.roomNumber,
+      amount: amt,
+    });
+    transferredTotal += amt;
+
+    if (src.rawBalance >= 0) sIdx++;
+    if (dst.rawBalance <= 0) dIdx++;
+  }
+
+  if (transferredTotal === 0) {
+    return { transferredTotal: 0, transfers: [], updatedBookingIds: [] };
+  }
+
+  for (const st of states) {
+    if (!touchedIds.has(st.booking.id)) continue;
+    batch.update(doc(db, 'bookings', st.booking.id), {
+      depositPaid: st.depositPaid,
+      guestPaid: st.guestPaid,
+      updatedAt: now,
+    });
+  }
+
+  await batch.commit();
+
+  await writeAuditLog({
+    actionType: 'group_internal_transfer',
+    targetId: params.groupId || states[0]?.booking.id || 'group',
+    targetLabel: `Phân bổ nội bộ đoàn ${params.groupCode || ''} — ${transferredTotal.toLocaleString('vi-VN')}đ (0đ hoàn tiền)`.trim(),
+    newState: { transferredTotal, transfers },
+    relatedTransactionIds: relatedTxIds,
+    reason: 'Cân đối khoản đã thu giữa các phòng trong đoàn bằng bút toán chuyển nội bộ',
+    actor: params.actor,
+  });
+
+  return {
+    transferredTotal,
+    transfers,
+    updatedBookingIds: Array.from(touchedIds),
+  };
+}
+
+/**
+ * Records a single group-level payment/deposit collection.
+ * Automatically offsets any internal room surplus against deficit rooms first via
+ * internal_transfer_out / internal_transfer_in (0đ refund), then records ONLY the
+ * newly collected cash/bank/card/ota_debt onto the remaining deficit rooms.
+ */
+export async function recordGroupTransaction(params: {
+  bookings: Booking[];
+  transactions: Transaction[];
+  groupId?: string | null;
+  groupCode?: string | null;
+  type: 'payment' | 'deposit';
+  amount: number;
+  method: PaymentMethod;
+  date?: string;
+  accountingLockDate?: string | null;
+  note?: string;
+  actor: ActorInfo;
+}): Promise<{
+  createdTransactions: Transaction[];
+  internalTransferTotal: number;
+  updatedBookingIds: string[];
+}> {
+  const now = new Date().toISOString();
+  const txDate = params.date || todayISO();
+  assertPeriodOpen(txDate, params.accountingLockDate);
+
+  const totalInputAmount = Math.max(0, Math.round(params.amount));
+  if (totalInputAmount <= 0) {
+    throw new Error('Vui lòng nhập số tiền lớn hơn 0');
+  }
+
+  const states = buildGroupRoomStates(params.bookings, params.transactions);
+  if (states.length === 0) {
+    throw new Error('Không tìm thấy phòng hợp lệ trong đoàn để ghi nhận thanh toán');
+  }
+
+  const batch = writeBatch(db);
+  const touchedIds = new Set<string>();
+  const internalTxIds: string[] = [];
+  let internalTransferTotal = 0;
+
+  // Step 1: Offset any internal surplus against deficit rooms first (zero refund!)
+  const surplusRooms = states.filter((s) => s.rawBalance < 0);
+  const deficitRooms = states.filter((s) => s.rawBalance > 0);
+  let sIdx = 0;
+  let dIdx = 0;
+  while (sIdx < surplusRooms.length && dIdx < deficitRooms.length) {
+    const src = surplusRooms[sIdx];
+    const dst = deficitRooms[dIdx];
+    const avail = Math.max(0, -src.rawBalance);
+    const need = Math.max(0, dst.rawBalance);
+    const amt = Math.min(avail, need);
+
+    if (amt <= 0) {
+      if (avail <= 0) sIdx++;
+      if (need <= 0) dIdx++;
+      continue;
+    }
+
+    const outId = generateId('tx');
+    const inId = generateId('tx');
+    batch.set(doc(db, 'transactions', outId), {
+      id: outId,
+      bookingId: src.booking.id,
+      bookingCode: src.booking.bookingCode,
+      roomNumber: src.booking.roomNumber,
+      groupId: params.groupId || src.booking.groupId || null,
+      type: 'internal_transfer_out',
+      direction: 'out',
+      category: `Kết chuyển nội bộ sang P.${dst.booking.roomNumber}`,
+      amount: amt,
+      method: 'bank_transfer',
+      date: txDate,
+      status: 'active',
+      createdAt: now,
+      createdByUid: params.actor.uid,
+      createdByName: params.actor.name,
+      note: `Bù trừ nội bộ đoàn ${params.groupCode || ''} khi thu cả đoàn`.trim(),
+    } satisfies Transaction);
+    batch.set(doc(db, 'transactions', inId), {
+      id: inId,
+      bookingId: dst.booking.id,
+      bookingCode: dst.booking.bookingCode,
+      roomNumber: dst.booking.roomNumber,
+      groupId: params.groupId || dst.booking.groupId || null,
+      type: 'internal_transfer_in',
+      direction: 'in',
+      category: `Nhận kết chuyển nội bộ từ P.${src.booking.roomNumber}`,
+      amount: amt,
+      method: 'bank_transfer',
+      date: txDate,
+      status: 'active',
+      createdAt: now,
+      createdByUid: params.actor.uid,
+      createdByName: params.actor.name,
+      note: `Bù trừ nội bộ đoàn ${params.groupCode || ''} khi thu cả đoàn`.trim(),
+    } satisfies Transaction);
+
+    internalTxIds.push(outId, inId);
+    const nextSrcPaid = applyPaymentDelta(
+      { depositPaid: src.depositPaid, guestPaid: src.guestPaid },
+      'transfer_out',
+      amt
+    );
+    src.depositPaid = nextSrcPaid.depositPaid;
+    src.guestPaid = nextSrcPaid.guestPaid;
+    src.rawBalance += amt;
+
+    dst.guestPaid += amt;
+    dst.rawBalance -= amt;
+
+    touchedIds.add(src.booking.id);
+    touchedIds.add(dst.booking.id);
+    internalTransferTotal += amt;
+
+    if (src.rawBalance >= 0) sIdx++;
+    if (dst.rawBalance <= 0) dIdx++;
+  }
+
+  // Step 2: Allocate ONLY the newly collected amount onto remaining deficit rooms
+  const createdTransactions: Transaction[] = [];
+  let remainingToAllocate = totalInputAmount;
+  const remainingDeficitRooms = states.filter((s) => s.rawBalance > 0);
+  const category = params.type === 'deposit' ? 'Tiền cọc đoàn' : 'Thanh toán tiền phòng đoàn';
+
+  const allocateToRoom = (target: GroupRoomBalanceState, alloc: number) => {
+    const txId = generateId('tx');
+    const tx: Transaction = {
+      id: txId,
+      bookingId: target.booking.id,
+      bookingCode: target.booking.bookingCode,
+      roomNumber: target.booking.roomNumber,
+      groupId: params.groupId || target.booking.groupId || null,
+      type: params.type,
+      direction: 'in',
+      category,
+      amount: alloc,
+      method: params.method,
+      date: txDate,
+      status: 'active',
+      createdAt: now,
+      createdByUid: params.actor.uid,
+      createdByName: params.actor.name,
+      note: params.note?.trim() || `Thu cả đoàn ${params.groupCode || ''}`.trim(),
+    };
+    batch.set(doc(db, 'transactions', txId), tx);
+    createdTransactions.push(tx);
+    touchedIds.add(target.booking.id);
+
+    if (params.method !== 'ota_debt') {
+      const nextPaid = applyPaymentDelta(
+        { depositPaid: target.depositPaid, guestPaid: target.guestPaid },
+        params.type,
+        alloc
+      );
+      target.depositPaid = nextPaid.depositPaid;
+      target.guestPaid = nextPaid.guestPaid;
+      target.rawBalance -= alloc;
+    }
+  };
+
+  for (const target of remainingDeficitRooms) {
+    if (remainingToAllocate <= 0) break;
+    const alloc = Math.min(remainingToAllocate, target.rawBalance);
+    if (alloc > 0) {
+      allocateToRoom(target, alloc);
+      remainingToAllocate -= alloc;
+    }
+  }
+
+  // If collected amount exceeds total group deficit (or group already balanced), attach remainder to first room
+  if (remainingToAllocate > 0) {
+    allocateToRoom(states[0], remainingToAllocate);
+    remainingToAllocate = 0;
+  }
+
+  for (const st of states) {
+    if (!touchedIds.has(st.booking.id)) continue;
+    if (params.method === 'ota_debt') {
+      batch.update(doc(db, 'bookings', st.booking.id), {
+        paymentMethod: 'ota_debt',
+        otaSettlementStatus: 'unsettled',
+        updatedAt: now,
+      });
+    } else {
+      batch.update(doc(db, 'bookings', st.booking.id), {
+        depositPaid: st.depositPaid,
+        guestPaid: st.guestPaid,
+        updatedAt: now,
+      });
+    }
+  }
+
+  await batch.commit();
+
+  // Update monthly_summaries ONLY for newly collected transactions (never internal transfers!)
+  for (const tx of createdTransactions) {
+    await recordTransactionToMonthlySummary({
+      txRecord: tx,
+      accountingLockDate: params.accountingLockDate,
+    });
+  }
+
+  await writeAuditLog({
+    actionType: `group_tx_${params.type}`,
+    targetId: params.groupId || states[0].booking.id,
+    targetLabel: `${category} (${params.groupCode || `${states.length} phòng`}) — ${totalInputAmount.toLocaleString('vi-VN')}đ`,
+    newState: {
+      amount: totalInputAmount,
+      method: params.method,
+      date: txDate,
+      internalTransferTotal,
+      allocatedRooms: createdTransactions.map((t) => ({ room: t.roomNumber, amount: t.amount })),
+    },
+    relatedTransactionIds: [...internalTxIds, ...createdTransactions.map((t) => t.id)],
+    reason: params.note || category,
+    actor: params.actor,
+  });
+
+  return {
+    createdTransactions,
+    internalTransferTotal,
+    updatedBookingIds: Array.from(touchedIds),
+  };
 }
 
 export async function undoBookingAction(params: {

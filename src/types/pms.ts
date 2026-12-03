@@ -471,6 +471,8 @@ export type TransactionType =
   | 'cancellation_fee'
   | 'deposit_transfer_out'
   | 'deposit_transfer_in'
+  | 'internal_transfer_out'
+  | 'internal_transfer_in'
   | 'reclassification_out'
   | 'reclassification_in'
   | 'void_receipt_entry'

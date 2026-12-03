@@ -7,6 +7,15 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.2] - 03/12/2026 (Thanh toán 1 lần Cả đoàn & Phân bổ nội bộ 0đ hoàn tiền)
+
+### Added
+- `src/types/pms.ts`, `src/lib/utils.ts` & `src/lib/pmsActions.ts`:
+  - Bổ sung `internal_transfer_out` / `internal_transfer_in`, `rawGuestBalanceAtHotel` (nhận diện phòng thu dư không kẹp `0đ`), `rebalanceGroupPayments` và `recordGroupTransaction` (tự động bù trừ nội bộ trước khi ghi nhận đúng khoản thực thu mới vào phòng còn thiếu và `monthly_summaries`, **0đ hoàn tiền**).
+- `src/components/BookingDetailModal.tsx`, `src/components/FinanceReportsView.tsx`, `src/components/PrintableFormModal.tsx` & `src/lib/monthlySummaries.ts`:
+  - Thêm nút **`Cả đoàn (<còn_thiếu>)`** mặc định trong Tab Thanh toán đơn đoàn, hiển thị nhãn `P.xxx (Dư ...)` cho phòng thu dư, nút **`Phân bổ lại giữa các phòng`** không sinh `refund`, sửa `step={1}` trên ô nhập số tiền và loại trừ bút toán `internal_transfer_*` khỏi sổ quỹ / `monthly_summaries`.
+- `scripts/qa_group_payment_rebalance_emulator.mjs`: kiểm thử Playwright kịch bản đoàn `6.000.000đ` (`P.301 = 774.192đ`, `P.304 = 5.225.808đ`, đã thu `3.774.192đ` → cân đối & thu nốt `2.225.808đ`), `refundTxsCount: 0`, `bankInDelta: 2225808`, `ALL_GROUP_PAYMENT_TESTS_PASSED`.
+
 ## [2.2.2] - 03/12/2026 (Tối ưu Mobile `< 768px` cho Modal In Biểu Mẫu `PrintableFormModal.tsx`)
 
 ### Changed

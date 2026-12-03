@@ -274,6 +274,16 @@ export async function recordTransactionToMonthlySummary(params: {
   accountingLockDate?: string | null;
 }): Promise<void> {
   const { txRecord, accountingLockDate } = params;
+  if (
+    txRecord.type === 'internal_transfer_in' ||
+    txRecord.type === 'internal_transfer_out' ||
+    txRecord.type === 'deposit_transfer_in' ||
+    txRecord.type === 'deposit_transfer_out' ||
+    txRecord.type === 'reclassification_in' ||
+    txRecord.type === 'reclassification_out'
+  ) {
+    return;
+  }
   const amt = Math.round(txRecord.amount || 0);
   if (amt <= 0 || !txRecord.date) return;
 

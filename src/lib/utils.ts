@@ -289,6 +289,7 @@ export interface BookingFinancialSummary {
   otaPendingDebt: number;
   guestPaidAtHotel: number;
   guestBalanceAtHotel: number;
+  rawGuestBalanceAtHotel: number;
   depositPaid: number;
   guestPaid: number;
 }
@@ -356,11 +357,10 @@ export function getBookingFinancialSummary(
   const otaPendingDebt = isOtaCollect && !isOtaSettled ? otaReceivableAmount : 0;
 
   let guestBalanceAtHotel = 0;
+  let rawGuestBalanceAtHotel = 0;
   if (b.status !== 'cancelled' && b.status !== 'no_show') {
-    guestBalanceAtHotel = Math.max(
-      0,
-      Math.round(totalBill - carriedOut - otaReceivableAmount - guestPaidAtHotel)
-    );
+    rawGuestBalanceAtHotel = Math.round(totalBill - carriedOut - otaReceivableAmount - guestPaidAtHotel);
+    guestBalanceAtHotel = Math.max(0, rawGuestBalanceAtHotel);
   }
 
   return {
@@ -371,6 +371,7 @@ export function getBookingFinancialSummary(
     otaPendingDebt,
     guestPaidAtHotel,
     guestBalanceAtHotel,
+    rawGuestBalanceAtHotel,
     depositPaid,
     guestPaid,
   };

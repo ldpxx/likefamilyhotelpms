@@ -136,9 +136,18 @@ export const FormPaperPreview: React.FC<{
         let paid = 0;
         for (const t of bTx) {
           if (t.method === 'ota_debt') continue;
-          if (t.type === 'deposit' || t.type === 'payment' || t.type === 'reclassification_in') {
+          if (
+            t.type === 'deposit' ||
+            t.type === 'payment' ||
+            t.type === 'reclassification_in' ||
+            t.type === 'internal_transfer_in'
+          ) {
             paid += t.amount || 0;
-          } else if (t.type === 'refund' || t.type === 'reclassification_out') {
+          } else if (
+            t.type === 'refund' ||
+            t.type === 'reclassification_out' ||
+            t.type === 'internal_transfer_out'
+          ) {
             paid -= t.amount || 0;
           }
         }
@@ -180,6 +189,8 @@ export const FormPaperPreview: React.FC<{
         (t) =>
           t.status === 'active' &&
           t.method !== 'ota_debt' &&
+          t.type !== 'internal_transfer_in' &&
+          t.type !== 'internal_transfer_out' &&
           ((t.bookingId && selectedIdSet.has(t.bookingId)) ||
             (scopeMode === 'all' && booking.groupId && t.groupId === booking.groupId && !t.bookingId))
       )
@@ -692,9 +703,18 @@ export const PrintableFormModal: React.FC<PrintableFormModalProps> = ({
       let paid = 0;
       if (bTx.length > 0) {
         for (const t of bTx) {
-          if (t.type === 'deposit' || t.type === 'payment' || t.type === 'reclassification_in') {
+          if (
+            t.type === 'deposit' ||
+            t.type === 'payment' ||
+            t.type === 'reclassification_in' ||
+            t.type === 'internal_transfer_in'
+          ) {
             paid += t.amount || 0;
-          } else if (t.type === 'refund' || t.type === 'reclassification_out') {
+          } else if (
+            t.type === 'refund' ||
+            t.type === 'reclassification_out' ||
+            t.type === 'internal_transfer_out'
+          ) {
             paid -= t.amount || 0;
           }
         }

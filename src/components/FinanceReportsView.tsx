@@ -266,6 +266,7 @@ export const FinanceReportsView: React.FC = () => {
           t.method !== 'ota_debt' &&
           t.type !== 'cancellation_fee' &&
           t.type !== 'deposit_transfer_in' &&
+          t.type !== 'internal_transfer_in' &&
           t.type !== 'reclassification_in' &&
           t.type !== 'void_receipt_entry'
       )
@@ -304,6 +305,8 @@ export const FinanceReportsView: React.FC = () => {
         t.type === 'reclassification_out' ||
         t.type === 'deposit_transfer_in' ||
         t.type === 'deposit_transfer_out' ||
+        t.type === 'internal_transfer_in' ||
+        t.type === 'internal_transfer_out' ||
         t.type === 'cancellation_fee'
       ) {
         continue;
@@ -1411,6 +1414,10 @@ export const FinanceReportsView: React.FC = () => {
                           {tx.type === 'reclassification_in' || tx.type === 'reclassification_out' ? (
                             <span className="text-[10px] px-2 py-0.5 rounded bg-[#EFF6FF] text-[#1D4ED8]">
                               Chuyển PTTT
+                            </span>
+                          ) : tx.type === 'internal_transfer_in' || tx.type === 'internal_transfer_out' ? (
+                            <span className="text-[10px] px-2 py-0.5 rounded bg-[#EFF6FF] text-[#1D4ED8]">
+                              Chuyển nội bộ đoàn
                             </span>
                           ) : tx.type === 'void_receipt_entry' ? (
                             <span className="text-[10px] px-2 py-0.5 rounded bg-[#FEF2F2] text-[#B91C1C]">
