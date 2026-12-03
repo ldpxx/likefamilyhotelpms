@@ -17,7 +17,7 @@ import {
   createOtaPostReconciledAdjustment,
   executeEarlyCheckOut,
   recordPostCheckoutAdjustment,
-  reopenCheckedOutBooking,
+  reopenCheckedOutBookings,
   resolveAccountingPostingDate,
   reverseCheckInBooking,
   voidCheckedOutBooking,
@@ -33,6 +33,8 @@ export type PostStayModalMode =
 
 interface PostStayAccountingModalProps {
   booking: Booking;
+  siblingBookings?: Booking[];
+  allowGroupRoomSelection?: boolean;
   mode: PostStayModalMode;
   onClose: () => void;
   onProceedToCancelAfterReverse?: () => void;
@@ -40,11 +42,13 @@ interface PostStayAccountingModalProps {
 
 export const PostStayAccountingModal: React.FC<PostStayAccountingModalProps> = ({
   booking,
+  siblingBookings,
+  allowGroupRoomSelection = false,
   mode,
   onClose,
   onProceedToCancelAfterReverse,
 }) => {
-  const { activeRooms, bookings, hotelConfig, actor, notify } = usePms();
+  const { activeRooms, bookings, hotelConfig, actor, notify, refreshBookingsByIds, loadTransactionsForBookings } = usePms();
   const today = todayISO();
 
   // Reverse Check-in state (Rule 1)
@@ -164,6 +168,42 @@ export const PostStayAccountingModal: React.FC<PostStayAccountingModalProps> = (
       : freeRoomsForReopen[0]?.id || ''
   );
 
+  // Group multi-room reopen selection state
+  const checkedOutSiblings = useMemo(() => {
+    const base = siblingBookings && siblingBookings.length > 0 ? siblingBookings : [booking];
+    return base.filter((b) => b.status === 'checked_out');
+  }, [siblingBookings, booking]);
+
+  const showGroupRoomPicker =
+    mode === 'reopen_checked_out' && allowGroupRoomSelection && checkedOutSiblings.length > 1;
+
+  const [selectedReopenIds, setSelectedReopenIds] = useState<string[]>(() =>
+    booking.status === 'checked_out'
+      ? [booking.id]
+      : checkedOutSiblings[0]
+      ? [checkedOutSiblings[0].id]
+      : []
+  );
+
+  const [reopenRoomMap, setReopenRoomMap] = useState<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    for (const sb of checkedOutSiblings) {
+      const orig = activeRooms.find((r) => r.id === sb.roomId);
+      const hasConflict =
+        !orig ||
+        orig.hkStatus === 'maintenance' ||
+        bookings.some(
+          (other) =>
+            other.id !== sb.id &&
+            other.roomId === orig.id &&
+            isBookingBlockingCalendar(other.status) &&
+            isDateRangeOverlap(other.checkIn, other.checkOut, today, reopenCheckOut)
+        );
+      map[sb.id] = !hasConflict && orig ? orig.id : freeRoomsForReopen[0]?.id || '';
+    }
+    return map;
+  });
+
   const currentOldTotal =
     (booking.grossRoomTotal || 0) + (booking.serviceTotal || 0) + (booking.hourlySurcharge || 0);
 
@@ -185,6 +225,7 @@ export const PostStayAccountingModal: React.FC<PostStayAccountingModalProps> = (
     try {
       if (mode === 'reverse_checkin') {
         await reverseCheckInBooking({ booking, roomWasUsed, reason, actor });
+        await refreshBookingsByIds([booking.id]);
         notify(
           `Đã đảo Check-in P.${booking.roomNumber} về Chờ nhận phòng (${
             roomWasUsed ? 'Phòng chuyển Chờ dọn - Dirty' : 'Giữ Sạch - Clean'
@@ -208,6 +249,10 @@ export const PostStayAccountingModal: React.FC<PostStayAccountingModalProps> = (
           accountingLockDate: hotelConfig.accountingLockDate,
           actor,
         });
+        await Promise.all([
+          refreshBookingsByIds([booking.id]),
+          loadTransactionsForBookings([booking.id]),
+        ]);
         notify(
           `Đã chốt trả phòng sớm (${res.stayedNights} đêm)${
             res.excessAmount > 0
@@ -220,20 +265,34 @@ export const PostStayAccountingModal: React.FC<PostStayAccountingModalProps> = (
       }
 
       if (mode === 'reopen_checked_out') {
-        const targetRoom = activeRooms.find((r) => r.id === reopenRoomId) || null;
-        await reopenCheckedOutBooking({
-          booking,
+        const targets = showGroupRoomPicker
+          ? checkedOutSiblings.filter((sb) => selectedReopenIds.includes(sb.id))
+          : [booking];
+        if (targets.length === 0) {
+          notify('Vui lòng chọn ít nhất 1 phòng đã trả phòng để mở lại.', 'warning');
+          setSaving(false);
+          return;
+        }
+        const targetRoomsByBookingId: Record<string, (typeof activeRooms)[number] | null> = {};
+        for (const tb of targets) {
+          const rid = showGroupRoomPicker ? reopenRoomMap[tb.id] || tb.roomId : reopenRoomId;
+          targetRoomsByBookingId[tb.id] = activeRooms.find((r) => r.id === rid) || null;
+        }
+        await reopenCheckedOutBookings({
+          bookingsToReopen: targets,
           mode: reopenMode,
-          targetRoom: reopenMode === 'reopen_stay' ? targetRoom : null,
+          targetRoomsByBookingId,
           newCheckOutDate: reopenMode === 'reopen_stay' ? reopenCheckOut : undefined,
           allBookings: bookings,
           reason,
           actor,
         });
+        await refreshBookingsByIds(targets.map((t) => t.id));
+        const codesText = targets.map((t) => t.bookingCode).join(', ');
         notify(
           reopenMode === 'billing_only'
-            ? `Đã mở lại chế độ sửa hóa đơn (không chiếm phòng) cho ${booking.bookingCode}`
-            : `Đã khôi phục khách quay lại lưu trú tại P.${targetRoom?.roomNumber}`
+            ? `Đã mở lại chế độ sửa hóa đơn (không chiếm phòng) cho ${codesText}`
+            : `Đã khôi phục khách quay lại lưu trú (${codesText})`
         );
         onClose();
         return;
@@ -258,6 +317,14 @@ export const PostStayAccountingModal: React.FC<PostStayAccountingModalProps> = (
             actor,
           });
         }
+        const voidIds =
+          voidChainScope === 'entire_chain'
+            ? [booking.id, ...splitStayOtherLegs.map((l) => l.id)]
+            : [booking.id];
+        await Promise.all([
+          refreshBookingsByIds(voidIds),
+          loadTransactionsForBookings(voidIds),
+        ]);
         notify(
           voidChainScope === 'entire_chain' && splitStayOtherLegs.length > 0
             ? `Đã hủy đồng bộ toàn bộ chuỗi chuyển phòng (${voidScopeBookings.length} chặng) & loại doanh thu khỏi P&L`
@@ -278,6 +345,10 @@ export const PostStayAccountingModal: React.FC<PostStayAccountingModalProps> = (
           accountingLockDate: hotelConfig.accountingLockDate,
           actor,
         });
+        await Promise.all([
+          refreshBookingsByIds([booking.id]),
+          loadTransactionsForBookings([booking.id]),
+        ]);
         notify(
           `Đã ghi nhận điều chỉnh sau Check-out (${
             adj.diffAmount > 0 ? '+' : ''
@@ -469,9 +540,57 @@ export const PostStayAccountingModal: React.FC<PostStayAccountingModalProps> = (
             </div>
           )}
 
-          {/* MODE 3: REOPEN CHECKED-OUT (2 STRICT MODES) */}
+          {/* MODE 3: REOPEN CHECKED-OUT (2 STRICT MODES + GROUP ROOM PICKER) */}
           {mode === 'reopen_checked_out' && (
             <div className="space-y-3">
+              {showGroupRoomPicker && (
+                <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E5E2DC] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[13px] font-semibold text-[#1C1B18]">
+                      Chọn phòng cần mở lại trong đoàn ({selectedReopenIds.length}/{checkedOutSiblings.length})
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedReopenIds(checkedOutSiblings.map((sb) => sb.id))}
+                      className="h-7 px-2.5 rounded-lg border border-[#1B5E4B] text-[#1B5E4B] hover:bg-[#E8F2EE] text-[11px] font-medium"
+                    >
+                      Chọn tất cả phòng đã trả
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {checkedOutSiblings.map((sb) => {
+                      const checked = selectedReopenIds.includes(sb.id);
+                      return (
+                        <label
+                          key={sb.id}
+                          className={`flex items-center gap-2 p-2.5 rounded-lg border cursor-pointer text-[12px] ${
+                            checked
+                              ? 'border-[#1B5E4B] bg-[#E8F2EE]/50 font-medium text-[#1C1B18]'
+                              : 'border-[#E5E2DC] bg-white text-[#57534E]'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setSelectedReopenIds((prev) =>
+                                e.target.checked
+                                  ? Array.from(new Set([...prev, sb.id]))
+                                  : prev.filter((id) => id !== sb.id)
+                              );
+                            }}
+                            className="accent-[#1B5E4B]"
+                          />
+                          <span>
+                            P.{sb.roomNumber} ({sb.bookingCode})
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
@@ -518,37 +637,89 @@ export const PostStayAccountingModal: React.FC<PostStayAccountingModalProps> = (
                       </span>
                     </div>
                   )}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[11px] text-[#57534E] mb-1">
-                        Chọn phòng trống khôi phục
-                      </label>
-                      <select
-                        required
-                        value={reopenRoomId}
-                        onChange={(e) => setReopenRoomId(e.target.value)}
-                        className="w-full h-9 px-3 rounded-lg border border-[#E5E2DC] bg-white text-[13px]"
-                      >
-                        <option value="">-- Chọn phòng trống --</option>
-                        {freeRoomsForReopen.map((r) => (
-                          <option key={r.id} value={r.id}>
-                            P.{r.roomNumber} — {r.roomTypeName}
-                            {r.id === booking.roomId ? ' (Phòng cũ)' : ''}
-                          </option>
-                        ))}
-                      </select>
+                  {showGroupRoomPicker ? (
+                    <div className="space-y-2.5">
+                      {checkedOutSiblings
+                        .filter((sb) => selectedReopenIds.includes(sb.id))
+                        .map((sb) => {
+                          const freeForSb = activeRooms.filter((r) => {
+                            if (r.hkStatus === 'maintenance') return false;
+                            return !bookings.some(
+                              (other) =>
+                                other.id !== sb.id &&
+                                other.roomId === r.id &&
+                                isBookingBlockingCalendar(other.status) &&
+                                isDateRangeOverlap(other.checkIn, other.checkOut, today, reopenCheckOut)
+                            );
+                          });
+                          return (
+                            <div key={sb.id} className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
+                              <div className="text-[12px] font-medium text-[#1C1B18]">
+                                P.{sb.roomNumber} ({sb.bookingCode}) →
+                              </div>
+                              <select
+                                required
+                                value={reopenRoomMap[sb.id] || ''}
+                                onChange={(e) =>
+                                  setReopenRoomMap((prev) => ({ ...prev, [sb.id]: e.target.value }))
+                                }
+                                className="w-full h-9 px-3 rounded-lg border border-[#E5E2DC] bg-white text-[13px]"
+                              >
+                                <option value="">-- Chọn phòng trống --</option>
+                                {freeForSb.map((r) => (
+                                  <option key={r.id} value={r.id}>
+                                    P.{r.roomNumber} — {r.roomTypeName}
+                                    {r.id === sb.roomId ? ' (Phòng cũ)' : ''}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          );
+                        })}
+                      <div>
+                        <label className="block text-[11px] text-[#57534E] mb-1">
+                          Ngày dự kiến trả phòng mới
+                        </label>
+                        <DateInputVN
+                          value={reopenCheckOut}
+                          min={addDays(today, 1)}
+                          onChange={setReopenCheckOut}
+                        />
+                      </div>
                     </div>
-                    <div>
-                      <label className="block text-[11px] text-[#57534E] mb-1">
-                        Ngày dự kiến trả phòng mới
-                      </label>
-                      <DateInputVN
-                        value={reopenCheckOut}
-                        min={addDays(today, 1)}
-                        onChange={setReopenCheckOut}
-                      />
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] text-[#57534E] mb-1">
+                          Chọn phòng trống khôi phục
+                        </label>
+                        <select
+                          required
+                          value={reopenRoomId}
+                          onChange={(e) => setReopenRoomId(e.target.value)}
+                          className="w-full h-9 px-3 rounded-lg border border-[#E5E2DC] bg-white text-[13px]"
+                        >
+                          <option value="">-- Chọn phòng trống --</option>
+                          {freeRoomsForReopen.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              P.{r.roomNumber} — {r.roomTypeName}
+                              {r.id === booking.roomId ? ' (Phòng cũ)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-[#57534E] mb-1">
+                          Ngày dự kiến trả phòng mới
+                        </label>
+                        <DateInputVN
+                          value={reopenCheckOut}
+                          min={addDays(today, 1)}
+                          onChange={setReopenCheckOut}
+                        />
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
               )}
             </div>

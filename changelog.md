@@ -7,6 +7,16 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.2] - 03/12/2026 (Sửa lỗi Mở lại từng phòng / nhiều phòng trong đơn đoàn & Đồng bộ tức thì Timeline / Chi tiết đơn)
+
+### Fixed
+- `src/components/BookingDetailModal.tsx`, `src/components/PostStayAccountingModal.tsx` & `src/lib/postStayActions.ts`:
+  - Bổ sung **"Mở lại đơn đã trả phòng"** vào menu `Thao tác ▾` của từng phòng con (`status === 'checked_out'`) trong `BookingDetailModal.tsx` (mở đúng mã phòng con như `LIK00813-301`) và hiển thị badge `Đang mở lại sửa hóa đơn`.
+  - Nâng cấp hộp thoại Mở lại đơn Đã trả phòng cho đơn đoàn (`reopenCheckedOutBookings`) với khu vực **"Chọn phòng cần mở lại trong đoàn"** + nút **"Chọn tất cả phòng đã trả"**, kiểm tra trùng lịch `room_occupancy` cho từng phòng khi khôi phục lưu trú và ghi đầy đủ danh sách mã phòng vào `audit_logs`.
+- `src/context/PmsContext.tsx` & `src/components/BookingDetailModal.tsx`:
+  - Bổ sung `patchBookingsInCalendarCache` & `refreshBookingsByIds` đồng bộ tức thì `calendarMonthCacheRef`, `calendarWindowBookings` và `historicalBookings` ngay sau các thao tác Mở lại đơn, Sửa ngày/giờ, Dịch vụ/Phụ thu, Thông tin chung, Thanh toán và Trả phòng (không cần F5/refresh đối với đơn cũ > 7 ngày như `LIK00813`).
+- `scripts/qa_group_reopen_instant_sync_emulator.mjs`: kiểm thử Playwright Desktop `1440×900` & Mobile `390×844` trên Emulator (`ALL_GROUP_REOPEN_TESTS_PASSED`, `0` lỗi console, `0px` tràn ngang).
+
 ## [2.2.2] - 03/12/2026 (Production Release: Hoàn tất lộ trình tối ưu dữ liệu M0 → M4 trên `https://likefamilypms.web.app`)
 
 ### Released

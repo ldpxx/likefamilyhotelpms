@@ -10,6 +10,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocs,
   limit,
@@ -119,6 +120,8 @@ interface PmsContextValue {
   // M1 On-Demand Loaders & Calendar Sliding Window Cache
   loadBookingsWindow: (startIso: string, endIso: string) => Promise<void>;
   invalidateCalendarCache: () => void;
+  patchBookingsInCalendarCache: (updatedBookings: Booking[]) => void;
+  refreshBookingsByIds: (bookingIds: string[]) => Promise<Booking[]>;
   ensureGuestsLoaded: (force?: boolean, maxLimit?: number) => Promise<void>;
   ensureGroupsLoaded: (force?: boolean) => Promise<void>;
   ensureOtaDataLoaded: (force?: boolean) => Promise<void>;
@@ -896,6 +899,67 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     calendarMonthCacheRef.current.clear();
   }, []);
 
+  const patchBookingsInCalendarCache = useCallback((updatedBookings: Booking[]) => {
+    if (updatedBookings.length === 0) return;
+    const byId = new Map<string, Booking>();
+    for (const raw of updatedBookings) {
+      byId.set(raw.id, { ...raw, bookingMode: raw.bookingMode || 'daily' });
+    }
+
+    // Update all cached YYYY-MM entries in calendarMonthCacheRef
+    calendarMonthCacheRef.current.forEach((mList, m) => {
+      const mStart = `${m}-01`;
+      const mEnd = `${m}-31`;
+      const nextMap = new Map<string, Booking>();
+      for (const existing of mList) {
+        if (!byId.has(existing.id)) {
+          nextMap.set(existing.id, existing);
+        }
+      }
+      for (const updated of byId.values()) {
+        const ci = updated.checkIn || '';
+        const co = updated.bookingMode === 'hourly' ? ci : updated.checkOut || ci;
+        if (ci <= mEnd && co >= mStart) {
+          nextMap.set(updated.id, updated);
+        }
+      }
+      calendarMonthCacheRef.current.set(m, Array.from(nextMap.values()));
+    });
+
+    const mergeList = (prev: Booking[]): Booking[] => {
+      const map = new Map<string, Booking>();
+      for (const item of prev) map.set(item.id, item);
+      for (const item of byId.values()) map.set(item.id, item);
+      return Array.from(map.values());
+    };
+
+    setCalendarWindowBookings((prev) => mergeList(prev));
+    setHistoricalBookings((prev) => (prev.length > 0 ? mergeList(prev) : prev));
+  }, []);
+
+  const refreshBookingsByIds = useCallback(
+    async (bookingIds: string[]): Promise<Booking[]> => {
+      const uniqueIds = Array.from(new Set(bookingIds.filter(Boolean)));
+      if (uniqueIds.length === 0) return [];
+      const fresh: Booking[] = [];
+      for (let i = 0; i < uniqueIds.length; i += 30) {
+        const chunk = uniqueIds.slice(i, i + 30);
+        const snap = await getDocs(
+          query(collection(db, 'bookings'), where(documentId(), 'in', chunk))
+        );
+        snap.forEach((d) => {
+          const raw = d.data() as Partial<Booking>;
+          fresh.push({ ...raw, bookingMode: raw.bookingMode || 'daily' } as Booking);
+        });
+      }
+      if (fresh.length > 0) {
+        patchBookingsInCalendarCache(fresh);
+      }
+      return fresh;
+    },
+    [patchBookingsInCalendarCache]
+  );
+
   const loadBookingsWindow = useCallback(async (startIso: string, endIso: string) => {
     if (!startIso || !endIso || endIso < startIso) return;
     // Compute YYYY-MM month keys covered by [startIso, endIso]
@@ -1251,6 +1315,8 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     dismissToast,
     loadBookingsWindow,
     invalidateCalendarCache,
+    patchBookingsInCalendarCache,
+    refreshBookingsByIds,
     ensureGuestsLoaded,
     ensureGroupsLoaded,
     ensureOtaDataLoaded,

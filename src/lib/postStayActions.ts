@@ -575,6 +575,190 @@ export async function voidCheckedOutBooking(params: {
  * - Mode A (`billing_only`): unlocks post-checkout billing edits WITHOUT occupying the room.
  * - Mode B (`reopen_stay`): checks room availability; blocks old room if occupied/conflicted.
  */
+export async function reopenCheckedOutBookings(params: {
+  bookingsToReopen: Booking[];
+  mode: 'billing_only' | 'reopen_stay';
+  targetRoomsByBookingId?: Record<string, Room | null>;
+  newCheckOutDate?: string;
+  allBookings: Booking[];
+  reason: string;
+  actor: ActorInfo;
+}): Promise<Booking[]> {
+  const { bookingsToReopen, mode, targetRoomsByBookingId, reason, actor } = params;
+  if (bookingsToReopen.length === 0) {
+    throw new Error('Vui lòng chọn ít nhất 1 phòng đã trả phòng để mở lại.');
+  }
+  const nonCheckedOut = bookingsToReopen.filter((b) => b.status !== 'checked_out');
+  if (nonCheckedOut.length > 0) {
+    throw new Error(
+      `Phòng ${nonCheckedOut.map((b) => `P.${b.roomNumber}`).join(', ')} không ở trạng thái Đã trả phòng.`
+    );
+  }
+  if (!reason.trim()) throw new Error('Bắt buộc nhập lý do mở lại đơn.');
+
+  const now = new Date().toISOString();
+  const codesLabel = bookingsToReopen.map((b) => b.bookingCode).join(', ');
+
+  if (mode === 'billing_only') {
+    const batch = writeBatch(db);
+    const updatedList: Booking[] = [];
+    for (const b of bookingsToReopen) {
+      batch.update(doc(db, 'bookings', b.id), {
+        isBillingReopened: true,
+        updatedAt: now,
+      });
+      updatedList.push({ ...b, isBillingReopened: true, updatedAt: now });
+    }
+    await batch.commit();
+
+    await writeAuditLog({
+      actionType: 'reopen_billing_only',
+      targetId: bookingsToReopen[0].id,
+      targetLabel: `Mở lại hóa đơn (Không chiếm phòng) ${codesLabel}`,
+      previousState: {
+        status: 'checked_out',
+        isBillingReopened: false,
+        bookingCodes: bookingsToReopen.map((b) => b.bookingCode),
+      },
+      newState: {
+        status: 'checked_out',
+        isBillingReopened: true,
+        bookingCodes: bookingsToReopen.map((b) => b.bookingCode),
+      },
+      reason: reason.trim(),
+      actor,
+    });
+    return updatedList;
+  }
+
+  // Mode B: Reopen Stay to Checked-in (`in_house`) — Mandatory room conflict check per selected room!
+  const today = todayISO();
+  const excludeIds = bookingsToReopen.map((b) => b.id);
+  const planEntries: Array<{
+    booking: Booking;
+    targetRoom: Room;
+    nextOut: string;
+    interval: ReturnType<typeof buildBookingOccupancyInterval>;
+  }> = [];
+
+  for (const b of bookingsToReopen) {
+    const targetRoom = targetRoomsByBookingId?.[b.id] || null;
+    if (!targetRoom) {
+      throw new Error(`Vui lòng chọn phòng trống để khôi phục cho P.${b.roomNumber} (${b.bookingCode}).`);
+    }
+    if (targetRoom.hkStatus === 'maintenance' || targetRoom.isActive === false) {
+      throw new Error(`Phòng P.${targetRoom.roomNumber} đang bảo trì hoặc ngừng sử dụng.`);
+    }
+    const nextOut =
+      params.newCheckOutDate && params.newCheckOutDate > today
+        ? params.newCheckOutDate
+        : b.checkOut > today
+        ? b.checkOut
+        : addDays(today, 1);
+
+    const conflict = params.allBookings.find(
+      (other) =>
+        !excludeIds.includes(other.id) &&
+        other.roomId === targetRoom.id &&
+        isBookingBlockingCalendar(other.status) &&
+        isDateRangeOverlap(other.checkIn, other.checkOut, today, nextOut)
+    );
+    if (conflict) {
+      throw new Error(
+        `Phòng P.${targetRoom.roomNumber} hiện đã có khách (${conflict.bookingCode}) trong khoảng ${formatDateVN(
+          today
+        )} → ${formatDateVN(nextOut)}. Vui lòng chọn phòng trống khác.`
+      );
+    }
+
+    const interval = buildBookingOccupancyInterval(
+      { ...b, checkIn: today, checkOut: nextOut },
+      '14:00',
+      '12:00',
+      DEFAULT_CLEANING_BUFFER_MINUTES,
+      now
+    );
+    planEntries.push({ booking: b, targetRoom, nextOut, interval });
+  }
+
+  // Check if 2 selected bookings in the same group were accidentally assigned the same target room
+  const seenRoomIds = new Set<string>();
+  for (const entry of planEntries) {
+    if (seenRoomIds.has(entry.targetRoom.id)) {
+      throw new Error(`Phòng P.${entry.targetRoom.roomNumber} bị chọn trùng cho nhiều đơn trong đoàn.`);
+    }
+    seenRoomIds.add(entry.targetRoom.id);
+  }
+
+  await runTransaction(db, async (tx) => {
+    const occPlan = await prepareOccupancyPlanInTransaction(tx, db, {
+      reserve: planEntries.map((e) => ({
+        roomId: e.targetRoom.id,
+        roomNumber: e.targetRoom.roomNumber,
+        interval: e.interval,
+      })),
+      excludeIds,
+    });
+    applyOccupancyPlanInTransaction(tx, db, occPlan);
+
+    for (const entry of planEntries) {
+      tx.update(doc(db, 'bookings', entry.booking.id), {
+        status: 'in_house',
+        roomId: entry.targetRoom.id,
+        roomNumber: entry.targetRoom.roomNumber,
+        floor: entry.targetRoom.floor,
+        roomTypeId: entry.targetRoom.roomTypeId,
+        roomTypeName: entry.targetRoom.roomTypeName,
+        checkOut: entry.nextOut,
+        actualCheckOutAt: null,
+        isBillingReopened: false,
+        updatedAt: now,
+      });
+      tx.update(doc(db, 'rooms', entry.targetRoom.id), {
+        currentBookingId: entry.booking.id,
+      });
+    }
+  });
+
+  const updatedList = planEntries.map((e) => ({
+    ...e.booking,
+    status: 'in_house' as const,
+    roomId: e.targetRoom.id,
+    roomNumber: e.targetRoom.roomNumber,
+    floor: e.targetRoom.floor,
+    roomTypeId: e.targetRoom.roomTypeId,
+    roomTypeName: e.targetRoom.roomTypeName,
+    checkOut: e.nextOut,
+    actualCheckOutAt: null,
+    isBillingReopened: false,
+    updatedAt: now,
+  }));
+
+  await writeAuditLog({
+    actionType: 'reopen_stay_checked_in',
+    targetId: bookingsToReopen[0].id,
+    targetLabel: `Khôi phục lưu trú ${planEntries
+      .map((e) => `${e.booking.bookingCode} -> P.${e.targetRoom.roomNumber}`)
+      .join(', ')}`,
+    previousState: {
+      status: 'checked_out',
+      bookingCodes: bookingsToReopen.map((b) => b.bookingCode),
+    },
+    newState: {
+      status: 'in_house',
+      reopenedRooms: planEntries.map((e) => ({
+        bookingCode: e.booking.bookingCode,
+        roomNumber: e.targetRoom.roomNumber,
+        checkOut: e.nextOut,
+      })),
+    },
+    reason: reason.trim(),
+    actor,
+  });
+
+  return updatedList;
+}
+
 export async function reopenCheckedOutBooking(params: {
   booking: Booking;
   mode: 'billing_only' | 'reopen_stay';
@@ -584,103 +768,14 @@ export async function reopenCheckedOutBooking(params: {
   reason: string;
   actor: ActorInfo;
 }): Promise<void> {
-  const { booking, mode, reason, actor } = params;
-  if (booking.status !== 'checked_out') {
-    throw new Error('Chỉ mở lại được đơn đang ở trạng thái Đã trả phòng.');
-  }
-  if (!reason.trim()) throw new Error('Bắt buộc nhập lý do mở lại đơn.');
-
-  const now = new Date().toISOString();
-  const batch = writeBatch(db);
-
-  if (mode === 'billing_only') {
-    batch.update(doc(db, 'bookings', booking.id), {
-      isBillingReopened: true,
-      updatedAt: now,
-    });
-    await batch.commit();
-
-    await writeAuditLog({
-      actionType: 'reopen_billing_only',
-      targetId: booking.id,
-      targetLabel: `Mở lại hóa đơn (Không chiếm phòng) ${booking.bookingCode}`,
-      previousState: { status: 'checked_out', isBillingReopened: false },
-      newState: { status: 'checked_out', isBillingReopened: true },
-      reason: reason.trim(),
-      actor,
-    });
-    return;
-  }
-
-  // Mode B: Reopen Stay to Checked-in (`in_house`) — Mandatory room conflict check!
-  const targetRoom = params.targetRoom;
-  if (!targetRoom) throw new Error('Vui lòng chọn phòng trống để khôi phục khách ở tiếp.');
-  if (targetRoom.hkStatus === 'maintenance' || targetRoom.isActive === false) {
-    throw new Error(`Phòng P.${targetRoom.roomNumber} đang bảo trì hoặc ngừng sử dụng.`);
-  }
-
-  const today = todayISO();
-  const nextOut =
-    params.newCheckOutDate && params.newCheckOutDate > today
-      ? params.newCheckOutDate
-      : booking.checkOut > today
-      ? booking.checkOut
-      : addDays(today, 1);
-
-  const conflict = params.allBookings.find(
-    (b) =>
-      b.id !== booking.id &&
-      b.roomId === targetRoom.id &&
-      isBookingBlockingCalendar(b.status) &&
-      isDateRangeOverlap(b.checkIn, b.checkOut, today, nextOut)
-  );
-  if (conflict) {
-    throw new Error(
-      `Phòng P.${targetRoom.roomNumber} hiện đã có khách (${conflict.bookingCode}) trong khoảng ${formatDateVN(
-        today
-      )} → ${formatDateVN(nextOut)}. Vui lòng chọn phòng trống khác.`
-    );
-  }
-
-  // v2.2.2 BUG-02: Reserve room_occupancy atomically inside runTransaction when reopening stay
-  const reopenIv = buildBookingOccupancyInterval(
-    { ...booking, checkIn: today, checkOut: nextOut },
-    '14:00',
-    '12:00',
-    DEFAULT_CLEANING_BUFFER_MINUTES,
-    now
-  );
-  await runTransaction(db, async (tx) => {
-    const occPlan = await prepareOccupancyPlanInTransaction(tx, db, {
-      reserve: [{ roomId: targetRoom.id, roomNumber: targetRoom.roomNumber, interval: reopenIv }],
-      excludeIds: [booking.id],
-    });
-    applyOccupancyPlanInTransaction(tx, db, occPlan);
-    tx.update(doc(db, 'bookings', booking.id), {
-      status: 'in_house',
-      roomId: targetRoom.id,
-      roomNumber: targetRoom.roomNumber,
-      floor: targetRoom.floor,
-      roomTypeId: targetRoom.roomTypeId,
-      roomTypeName: targetRoom.roomTypeName,
-      checkOut: nextOut,
-      actualCheckOutAt: null,
-      isBillingReopened: false,
-      updatedAt: now,
-    });
-    tx.update(doc(db, 'rooms', targetRoom.id), {
-      currentBookingId: booking.id,
-    });
-  });
-
-  await writeAuditLog({
-    actionType: 'reopen_stay_checked_in',
-    targetId: booking.id,
-    targetLabel: `Khôi phục lưu trú ${booking.bookingCode} -> P.${targetRoom.roomNumber}`,
-    previousState: { status: 'checked_out', oldRoomNumber: booking.roomNumber },
-    newState: { status: 'in_house', roomNumber: targetRoom.roomNumber, checkOut: nextOut },
-    reason: reason.trim(),
-    actor,
+  await reopenCheckedOutBookings({
+    bookingsToReopen: [params.booking],
+    mode: params.mode,
+    targetRoomsByBookingId: { [params.booking.id]: params.targetRoom || null },
+    newCheckOutDate: params.newCheckOutDate,
+    allBookings: params.allBookings,
+    reason: params.reason,
+    actor: params.actor,
   });
 }
 

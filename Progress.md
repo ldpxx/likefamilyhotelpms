@@ -1,7 +1,7 @@
 # Like Family PMS — Sổ Tay Kỹ Thuật & Trạng Thái Dự Án (`Progress.md`)
 
 - **Phiên bản hiện tại:** `v2.2.2` (**ĐÃ GO-LIVE CHÍNH THỨC** trên `https://likefamilypms.web.app` — dọn sạch 100% dữ liệu mẫu `QA2M_*` & thu hồi tài khoản `qa_runner`, nhập hoàn chỉnh dữ liệu vận hành thực tế GoHost 2026 (`962` đơn, `91` đoàn, `663` khách, `841` giao dịch, `432` chỉ mục `room_occupancy` với **`0` xung đột trên `15/15` phòng**), bật khóa sổ lịch sử `accountingLockDate: '2026-10-31'`)
-- **Cập nhật lần cuối:** `2026-12-03 21:30 (UTC+7)`
+- **Cập nhật lần cuối:** `2026-12-03 22:17 (UTC+7)`
 - **Trạng thái tổng thể:** **HOÀN TẤT & ĐÃ PHÁT HÀNH PRODUCTION (`https://likefamilypms.web.app`)** toàn bộ lộ trình tối ưu dữ liệu **M0 → M4** (`main`: Server-Side Cursor Pagination, 14 Composite Indexes `READY`, `searchTokens` backfill `962` đơn / `580` khách, `monthly_summaries` `2026-01..2026-12`, Sao lưu 2 luồng & Safe Pruning)
 - **URL Production:** https://likefamilypms.web.app (Nhân viên: `/` | SuperAdmin gốc: `/superadmin`)
 - **Firebase Project ID:** `likefamilypms`

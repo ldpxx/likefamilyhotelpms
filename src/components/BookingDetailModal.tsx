@@ -147,6 +147,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
     ensureAuditLogsLoaded,
     ensureFinanceHistoryLoaded,
     loadTransactionsForBookings,
+    refreshBookingsByIds,
   } = usePms();
 
   useEffect(() => {
@@ -296,6 +297,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
   const [postStayTarget, setPostStayTarget] = useState<{
     booking: Booking;
     mode: PostStayModalMode;
+    allowGroupRoomSelection?: boolean;
   } | null>(null);
   const [reclassifyTx, setReclassifyTx] = useState<(typeof transactions)[number] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -356,6 +358,11 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
     if (!siblingIdsKey) return;
     void loadTransactionsForBookings(siblingIdsKey.split(','));
   }, [siblingIdsKey, loadTransactionsForBookings]);
+  const syncCurrentScopeBookings = async (extraIds: string[] = []) => {
+    const ids = Array.from(new Set([...Array.from(siblingIdSet), ...extraIds].filter(Boolean)));
+    if (ids.length === 0) return;
+    await Promise.all([refreshBookingsByIds(ids), loadTransactionsForBookings(ids)]);
+  };
   const siblingCodeSet = useMemo(() => new Set(groupSiblings.map((b) => b.bookingCode)), [groupSiblings]);
 
   const scopeTransactions = useMemo(
@@ -522,6 +529,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
     setBusy(true);
     try {
       await checkInBooking(rb, actor);
+      await syncCurrentScopeBookings([rb.id]);
       notify(`Đã Check-in P.${rb.roomNumber} (${rb.primaryGuestName})`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Lỗi Check-in', 'error');
@@ -537,9 +545,11 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
     try {
       if (reservedList.length === 1) {
         await checkInBooking(reservedList[0], actor);
+        await syncCurrentScopeBookings([reservedList[0].id]);
         notify(`Đã Check-in P.${reservedList[0].roomNumber}`);
       } else {
         const count = await bulkCheckInGroup(reservedList, actor);
+        await syncCurrentScopeBookings(reservedList.map((r) => r.id));
         notify(`Đã Check-in cả đoàn (${count} phòng)`);
       }
     } catch (err) {
@@ -553,6 +563,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
     setBusy(true);
     try {
       await checkOutBooking(rb, actor, { earlyCheckOut: false });
+      await syncCurrentScopeBookings([rb.id]);
       notify(`Đã trả phòng P.${rb.roomNumber} — Phòng chuyển sang Chờ dọn`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Lỗi trả phòng', 'error');
@@ -627,6 +638,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
         note: genNote.trim(),
         actor,
       });
+      await syncCurrentScopeBookings();
       setShowGeneralModal(false);
       notify('Đã cập nhật thông tin chung đơn đặt phòng');
     } catch (err) {
@@ -668,6 +680,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
         reason: payload.reason,
         actor,
       });
+      await syncCurrentScopeBookings([payload.booking.id]);
       notify(
         `Đã cập nhật lịch & giá P.${payload.booking.roomNumber} (${formatShortDate(
           payload.checkIn
@@ -725,6 +738,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
         recalculateDefaultRate: rgRecalcRate,
         actor,
       });
+      await syncCurrentScopeBookings([roomGuestsModalTarget.id]);
       notify(`Đã cập nhật thông tin phòng P.${targetRoom.roomNumber} & số lượng khách`);
       setRoomGuestsModalTarget(null);
     } catch (err) {
@@ -750,6 +764,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
         accountingLockDate: hotelConfig.accountingLockDate,
         actor,
       });
+      await syncCurrentScopeBookings([editingServiceItem.booking.id]);
       notify(`Đã cập nhật dịch vụ "${editingServiceItem.name.trim()}"`);
       setEditingServiceItem(null);
     } catch (err) {
@@ -857,6 +872,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
           actor
         );
       }
+      await syncCurrentScopeBookings([rb.id]);
       notify(`Đã lưu giá phòng P.${rb.roomNumber}`);
       setActiveRoomSubPanel(null);
     } catch (err) {
@@ -893,6 +909,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
         },
         actor
       );
+      await syncCurrentScopeBookings([rb.id]);
       setServiceName('');
       setSelectedCatalogId('');
       setServiceQty(1);
@@ -906,6 +923,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
     setBusy(true);
     try {
       await updateHourlySurcharge(rb, surchargeAmount, surchargeNote, actor);
+      await syncCurrentScopeBookings([rb.id]);
       notify(`Đã lưu phụ thu P.${rb.roomNumber}`);
     } finally {
       setBusy(false);
@@ -936,6 +954,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
         actor,
         accountingLockDate: hotelConfig.accountingLockDate,
       });
+      await syncCurrentScopeBookings([booking.id]);
       setPayAmount(0);
       setPayNote('');
       notify(`Đã ghi nhận giao dịch cho P.${booking.roomNumber}`);
@@ -1010,6 +1029,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
     setBusy(true);
     try {
       await undoBookingAction({ booking, reason: undoReason.trim(), actor });
+      await syncCurrentScopeBookings([booking.id]);
       triggerUndoBanner({
         bookingId: booking.id,
         actionType: 'undo',
@@ -1028,6 +1048,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
 
   const reservedSiblings = groupSiblings.filter((b) => b.status === 'reserved');
   const inHouseSiblings = groupSiblings.filter((b) => b.status === 'in_house');
+  const checkedOutSiblings = groupSiblings.filter((b) => b.status === 'checked_out');
   const initials = (rootBooking.primaryGuestName || 'KH')
     .split(/\s+/)
     .filter(Boolean)
@@ -1186,39 +1207,50 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                     <FileText className="w-3.5 h-3.5 text-[#57534E]" /> In Phiếu đăng ký nhận phòng
                   </button>
 
-                  {booking.status === 'checked_out' && isAdmin && (
+                  {(booking.status === 'checked_out' || checkedOutSiblings.length > 0) && isAdmin && (
                     <>
                       <div className="my-1 border-t border-[#F1EFEA]" />
                       <button
                         type="button"
                         onClick={() => {
                           setShowHeaderMenu(false);
-                          setPostStayTarget({ booking, mode: 'reopen_checked_out' });
+                          const targetB =
+                            booking.status === 'checked_out' ? booking : checkedOutSiblings[0];
+                          setPostStayTarget({
+                            booking: targetB,
+                            mode: 'reopen_checked_out',
+                            allowGroupRoomSelection:
+                              isMultiRoomGroup && checkedOutSiblings.length > 1,
+                          });
                         }}
                         className="w-full min-h-[38px] px-3.5 text-left hover:bg-[#FAF9F6] text-[#0F5132] font-medium"
                       >
                         Mở lại đơn (Hóa đơn / Lưu trú)
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowHeaderMenu(false);
-                          setPostStayTarget({ booking, mode: 'post_checkout_adjustment' });
-                        }}
-                        className="w-full min-h-[38px] px-3.5 text-left hover:bg-[#FAF9F6] text-[#1C1B18]"
-                      >
-                        Điều chỉnh / Phụ thu sau Check-out
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowHeaderMenu(false);
-                          setPostStayTarget({ booking, mode: 'void_checked_out' });
-                        }}
-                        className="w-full min-h-[38px] px-3.5 text-left hover:bg-[#FEF2F2] text-[#B91C1C] font-medium"
-                      >
-                        Hủy đơn đã trả phòng (Void)
-                      </button>
+                      {booking.status === 'checked_out' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowHeaderMenu(false);
+                              setPostStayTarget({ booking, mode: 'post_checkout_adjustment' });
+                            }}
+                            className="w-full min-h-[38px] px-3.5 text-left hover:bg-[#FAF9F6] text-[#1C1B18]"
+                          >
+                            Điều chỉnh / Phụ thu sau Check-out
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowHeaderMenu(false);
+                              setPostStayTarget({ booking, mode: 'void_checked_out' });
+                            }}
+                            className="w-full min-h-[38px] px-3.5 text-left hover:bg-[#FEF2F2] text-[#B91C1C] font-medium"
+                          >
+                            Hủy đơn đã trả phòng (Void)
+                          </button>
+                        </>
+                      )}
                     </>
                   )}
 
@@ -1631,6 +1663,11 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                             >
                               {getStatusLabel(rb.status)}
                             </span>
+                            {rb.isBillingReopened && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#EFF6FF] text-[#1D4ED8] text-[10px] font-medium">
+                                Đang mở lại sửa hóa đơn
+                              </span>
+                            )}
                             {rbIsHourly && (
                               <span className="px-1.5 py-0.5 rounded bg-[#FFFBEB] text-[#B45309] text-[10px] font-medium">
                                 {rb.hourlyHours || 1} giờ
@@ -1698,6 +1735,22 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                                 onClick={() => setOpenRoomActionMenuId(null)}
                               />
                               <div className="absolute right-0 top-10 z-50 w-56 bg-white border border-[#E7E3DA] rounded-xl shadow-2xl py-1.5 text-[12px]">
+                                {rb.status === 'checked_out' && isAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenRoomActionMenuId(null);
+                                      setPostStayTarget({
+                                        booking: rb,
+                                        mode: 'reopen_checked_out',
+                                        allowGroupRoomSelection: false,
+                                      });
+                                    }}
+                                    className="w-full min-h-[38px] px-3.5 text-left hover:bg-[#E8F3EC] text-[#0F5132] font-medium"
+                                  >
+                                    Mở lại đơn đã trả phòng
+                                  </button>
+                                )}
                                 {rb.status === 'reserved' && (
                                   <button
                                     type="button"
@@ -1776,6 +1829,22 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                                     className="w-full min-h-[38px] px-3.5 text-left hover:bg-[#FAF9F6] text-[#57534E]"
                                   >
                                     Đảo Check-in nhầm
+                                  </button>
+                                )}
+                                {rb.status === 'checked_out' && isAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenRoomActionMenuId(null);
+                                      setPostStayTarget({
+                                        booking: rb,
+                                        mode: 'reopen_checked_out',
+                                        allowGroupRoomSelection: false,
+                                      });
+                                    }}
+                                    className="w-full min-h-[38px] px-3.5 text-left hover:bg-[#E8F3EC] text-[#0F5132] font-medium"
+                                  >
+                                    Mở lại đơn đã trả phòng
                                   </button>
                                 )}
                                 {rb.status === 'reserved' && (
@@ -2920,6 +2989,8 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
       {postStayTarget && (
         <PostStayAccountingModal
           booking={postStayTarget.booking}
+          siblingBookings={groupSiblings}
+          allowGroupRoomSelection={postStayTarget.allowGroupRoomSelection}
           mode={postStayTarget.mode}
           onClose={() => setPostStayTarget(null)}
           onProceedToCancelAfterReverse={() => {
