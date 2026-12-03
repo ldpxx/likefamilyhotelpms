@@ -9,6 +9,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocs,
   query,
@@ -3121,48 +3122,121 @@ export async function completeRoomMaintenance(
   });
 }
 
-export async function scanOldGuestDocumentPhotos(
+export interface GuestDocumentGovernanceScan {
+  totalDocs: number;
+  activeDocsCount: number;
+  prunedDocsCount: number;
+  totalActiveBytes: number;
+  docs: GuestDocument[];
+  totalBytes: number;
+  imageCount: number;
+}
+
+export async function scanGuestDocumentsGovernance(
   bookings: Booking[],
-  cutoffDateISO: string
-): Promise<{ docs: GuestDocument[]; totalBytes: number; imageCount: number }> {
-  const eligibleBookingIds = new Set(
-    bookings
-      .filter((b) => b.status === 'checked_out' && b.checkOut <= cutoffDateISO)
-      .map((b) => b.id)
-  );
-  if (eligibleBookingIds.size === 0) {
-    return { docs: [], totalBytes: 0, imageCount: 0 };
+  cutoffDateISO: string,
+  statusFilter: 'checked_out' | 'cancelled' | 'both' = 'checked_out'
+): Promise<GuestDocumentGovernanceScan> {
+  const allowedStatuses =
+    statusFilter === 'both'
+      ? new Set(['checked_out', 'cancelled'])
+      : new Set([statusFilter]);
+
+  const bookingById = new Map<string, Booking>();
+  for (const b of bookings) {
+    bookingById.set(b.id, b);
   }
 
-  const snap = await getDocs(
-    query(collection(db, 'guest_documents'), where('isCleaned', '==', false))
-  );
-  const docs: GuestDocument[] = [];
-  let totalBytes = 0;
-  let imageCount = 0;
+  const snap = await getDocs(collection(db, 'guest_documents'));
+  let totalDocs = 0;
+  let activeDocsCount = 0;
+  let prunedDocsCount = 0;
+  let totalActiveBytes = 0;
+  const activeDocs: Array<{ data: GuestDocument; count: number }> = [];
+  const missingBookingIds = new Set<string>();
 
   snap.forEach((d) => {
+    totalDocs += 1;
     const data = d.data() as GuestDocument;
-    if (!eligibleBookingIds.has(data.bookingId)) return;
     const count =
       (data.frontImageBase64 ? 1 : 0) +
       (data.backImageBase64 ? 1 : 0) +
       (data.entryStampImageBase64 ? 1 : 0);
-    if (count > 0) {
+
+    if (data.isPruned || data.isCleaned || count === 0) {
+      prunedDocsCount += 1;
+      return;
+    }
+
+    activeDocsCount += 1;
+    totalActiveBytes += data.totalSizeBytes || 0;
+    activeDocs.push({ data, count });
+    if (data.bookingId && !bookingById.has(data.bookingId)) {
+      missingBookingIds.add(data.bookingId);
+    }
+  });
+
+  // Fetch missing historical bookings directly from Firestore in chunks of 30 (Hot State safe)
+  const missingArr = Array.from(missingBookingIds);
+  for (let i = 0; i < missingArr.length; i += 30) {
+    const chunk = missingArr.slice(i, i + 30);
+    const bSnap = await getDocs(
+      query(collection(db, 'bookings'), where(documentId(), 'in', chunk))
+    );
+    bSnap.forEach((bd) => {
+      bookingById.set(bd.id, bd.data() as Booking);
+    });
+  }
+
+  const docs: GuestDocument[] = [];
+  let totalBytes = 0;
+  let imageCount = 0;
+
+  for (const { data, count } of activeDocs) {
+    const b = bookingById.get(data.bookingId);
+    if (!b || !allowedStatuses.has(b.status)) continue;
+    const refDate =
+      b.status === 'cancelled'
+        ? (b.cancelledAt || b.checkOut || '').slice(0, 10)
+        : b.checkOut;
+    if (refDate <= cutoffDateISO) {
       docs.push(data);
       totalBytes += data.totalSizeBytes || 0;
       imageCount += count;
     }
-  });
+  }
 
-  return { docs, totalBytes, imageCount };
+  return {
+    totalDocs,
+    activeDocsCount,
+    prunedDocsCount,
+    totalActiveBytes,
+    docs,
+    totalBytes,
+    imageCount,
+  };
 }
 
-export async function cleanupOldGuestDocumentPhotos(
-  docsToClean: GuestDocument[],
-  cutoffDateISO: string,
-  actor: ActorInfo
-): Promise<{ cleanedDocs: number; freedBytes: number }> {
+export async function scanOldGuestDocumentPhotos(
+  bookings: Booking[],
+  cutoffDateISO: string
+): Promise<{ docs: GuestDocument[]; totalBytes: number; imageCount: number }> {
+  const res = await scanGuestDocumentsGovernance(bookings, cutoffDateISO, 'checked_out');
+  return { docs: res.docs, totalBytes: res.totalBytes, imageCount: res.imageCount };
+}
+
+export async function executeSafePruneGuestDocuments(params: {
+  docsToClean: GuestDocument[];
+  cutoffDateISO: string;
+  backupBatchId: string;
+  backupChecksum: string;
+  actor: ActorInfo;
+}): Promise<{ cleanedDocs: number; freedBytes: number }> {
+  const { docsToClean, cutoffDateISO, backupBatchId, backupChecksum, actor } = params;
+  if (!backupBatchId.trim() || !backupChecksum.trim()) {
+    throw new Error('Bắt buộc xác minh tệp Media Archive (backupBatchId & SHA-256) trước khi dọn ảnh.');
+  }
+
   const now = new Date().toISOString();
   let freedBytes = 0;
 
@@ -3176,6 +3250,11 @@ export async function cleanupOldGuestDocumentPhotos(
         backImageBase64: null,
         entryStampImageBase64: null,
         totalSizeBytes: 0,
+        isPruned: true,
+        prunedAt: now,
+        prunedBy: actor.name,
+        backupBatchId,
+        backupChecksum,
         isCleaned: true,
         cleanedAt: now,
         cleanedBy: actor.name,
@@ -3185,15 +3264,37 @@ export async function cleanupOldGuestDocumentPhotos(
   }
 
   await writeAuditLog({
-    actionType: 'cleanup_id_photos',
-    targetId: `cleanup_${cutoffDateISO}`,
-    targetLabel: `Dọn ${docsToClean.length} hồ sơ ảnh trước ${formatDateVN(cutoffDateISO)}`,
-    newState: { cleanedDocs: docsToClean.length, freedBytes },
-    reason: `SuperAdmin dọn dẹp thủ công ảnh Base64 đã check-out trước ${formatDateVN(cutoffDateISO)}`,
+    actionType: 'safe_prune_guest_documents',
+    targetId: backupBatchId,
+    targetLabel: `Dọn an toàn ${docsToClean.length} hồ sơ ảnh (Lô ${backupBatchId})`,
+    newState: {
+      cleanedDocs: docsToClean.length,
+      freedBytes,
+      backupBatchId,
+      backupChecksum,
+      cutoffDateISO,
+    },
+    reason: `SuperAdmin dọn ảnh thủ công sau khi xác minh Media Archive ${backupBatchId}`,
     actor,
   });
 
   return { cleanedDocs: docsToClean.length, freedBytes };
+}
+
+export async function cleanupOldGuestDocumentPhotos(
+  docsToClean: GuestDocument[],
+  cutoffDateISO: string,
+  actor: ActorInfo,
+  backupBatchId = 'MANUAL_LEGACY',
+  backupChecksum = 'MANUAL_LEGACY'
+): Promise<{ cleanedDocs: number; freedBytes: number }> {
+  return executeSafePruneGuestDocuments({
+    docsToClean,
+    cutoffDateISO,
+    backupBatchId,
+    backupChecksum,
+    actor,
+  });
 }
 
 // ==========================================

@@ -7,6 +7,16 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.2] - 03/12/2026 (Milestone 4: Storage Governance, Sao lưu 2 luồng & Safe Pruning — Emulator-Only)
+
+### Added
+- `src/lib/backupExport.ts` (OPT-1.6): kiến trúc sao lưu 2 luồng độc lập (`CoreDataBackup_YYYY-MM-DD.json` với `fetchCollectionChunked` 0 Base64 + `MediaArchive_<backupBatchId>_partX.json` ≤ 50 hồ sơ/tệp kèm SHA-256), cổng `verifyMediaArchiveContents` và công cụ `verifyAndRestoreBackupContents` (`dry_run` / `restore_missing`).
+- `src/lib/pmsActions.ts` & `src/types/pms.ts`: `scanGuestDocumentsGovernance` (tương thích Hot State) và `executeSafePruneGuestDocuments` (lưu `isPruned`, `prunedAt`, `prunedBy`, `backupBatchId`, `backupChecksum`).
+- `scripts/qa_m4_governance_backup_emulator.mjs` & `DATA_OPTIMIZATION/M4_RELEASE_GATE_REPORT.md`: kiểm thử toàn vẹn Core Backup (`10.962` bookings, `15.850` transactions, `5.580` guests, `302` metadata), 6 tệp Media Archive, từ chối tệp sai SHA-256, dọn an toàn 270 hồ sơ và khôi phục `part1` trên Emulator (`0` lỗi console/page, `0px` tràn ngang mobile).
+
+### Changed
+- `src/components/SettingsAndAdminView.tsx`: nâng cấp Tab SuperAdmin Data Governance với thống kê/xem trước, xuất Media Archive theo lô, Cổng xác minh SHA-256 bắt buộc trước khi mở khóa nút **Xác nhận dọn ảnh**, và công cụ Dry-Run / Khôi phục Backup.
+
 ## [2.2.2] - 03/12/2026 (Milestone 3: `monthly_summaries`, Sổ Chống Ghi Trùng `monthly_summary_events` & Đối soát P&L — Emulator-Only)
 
 ### Added

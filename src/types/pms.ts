@@ -222,6 +222,11 @@ export interface GuestDocument {
   isCleaned?: boolean;
   cleanedAt?: string | null;
   cleanedBy?: string | null;
+  isPruned?: boolean;
+  prunedAt?: string | null;
+  prunedBy?: string | null;
+  backupBatchId?: string | null;
+  backupChecksum?: string | null;
 }
 
 export interface Occupant {

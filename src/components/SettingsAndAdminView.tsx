@@ -36,14 +36,21 @@ import type {
 import { VIETNAM_BANKS } from '../lib/vietqr';
 import { saveSystemAiConfig, testGeminiApiKey } from '../lib/geminiOcr';
 import {
-  cleanupOldGuestDocumentPhotos,
   ensureServiceCatalogConfig,
+  executeSafePruneGuestDocuments,
   restoreMissingDefaultBookingSources,
-  scanOldGuestDocumentPhotos,
+  scanGuestDocumentsGovernance,
   writeAuditLog,
+  type GuestDocumentGovernanceScan,
 } from '../lib/pmsActions';
 import { DEFAULT_SERVICE_CATALOG } from '../lib/seedData';
-import { exportFullBackupExcel, exportFullBackupJson } from '../lib/backupExport';
+import {
+  exportCoreDataBackupJson,
+  exportFullBackupExcel,
+  exportMediaArchiveBatches,
+  verifyAndRestoreBackupContents,
+  verifyMediaArchiveContents,
+} from '../lib/backupExport';
 import {
   compressLogoImage,
   estimateBase64Bytes,
@@ -178,15 +185,33 @@ export const SettingsAndAdminView: React.FC = () => {
   const [testingKey, setTestingKey] = useState(false);
   const [testResult, setTestResult] = useState<string | null>(null);
 
-  // SuperAdmin Manual Old Photo Cleanup state
+  // SuperAdmin M4 Safe Pruning & 2-Stream Backup Governance state
   const [cutoffDate, setCutoffDate] = useState(() => addDays(todayISO(), -60));
-  const [scanResult, setScanResult] = useState<{
-    docs: GuestDocument[];
-    totalBytes: number;
-    imageCount: number;
-  } | null>(null);
+  const [pruneStatusFilter, setPruneStatusFilter] = useState<'checked_out' | 'cancelled' | 'both'>('checked_out');
+  const [scanResult, setScanResult] = useState<GuestDocumentGovernanceScan | null>(null);
   const [scanningCleanup, setScanningCleanup] = useState(false);
   const [cleaning, setCleaning] = useState(false);
+  const [exportingMedia, setExportingMedia] = useState(false);
+  const [exportedBatchInfo, setExportedBatchInfo] = useState<{
+    backupBatchId: string;
+    parts: Array<{ fileName: string; sha256: string; docIds: string[]; docCount: number }>;
+  } | null>(null);
+  const [pruneVerification, setPruneVerification] = useState<{
+    valid: boolean;
+    backupBatchId: string;
+    combinedChecksum: string;
+    coveredDocIds: string[];
+    errors: string[];
+  } | null>(null);
+  const [restoreFiles, setRestoreFiles] = useState<Array<{ name: string; content: string }>>([]);
+  const [runningRestore, setRunningRestore] = useState(false);
+  const [restoreReport, setRestoreReport] = useState<{
+    mode: 'dry_run' | 'restore_missing';
+    checksumValid: boolean;
+    restoredCount: number;
+    skippedExistingCount: number;
+    details: string[];
+  } | null>(null);
 
   useEffect(() => {
     setCfg(hotelConfig);
@@ -821,8 +846,10 @@ export const SettingsAndAdminView: React.FC = () => {
 
   const handleScanOldPhotos = async () => {
     setScanningCleanup(true);
+    setExportedBatchInfo(null);
+    setPruneVerification(null);
     try {
-      const res = await scanOldGuestDocumentPhotos(bookings, cutoffDate);
+      const res = await scanGuestDocumentsGovernance(bookings, cutoffDate, pruneStatusFilter);
       setScanResult(res);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Lỗi quét kho ảnh cũ', 'error');
@@ -831,23 +858,106 @@ export const SettingsAndAdminView: React.FC = () => {
     }
   };
 
-  const handleExecuteCleanup = () => {
+  const handleExportMediaArchive = async () => {
     if (!isSuperAdmin || !scanResult || scanResult.docs.length === 0) return;
+    setExportingMedia(true);
+    try {
+      const ym = todayISO().slice(0, 7);
+      const seq = String(Math.floor(Date.now() % 1000)).padStart(3, '0');
+      const batchId = `BACKUP-${ym}-${seq}`;
+      const res = await exportMediaArchiveBatches({
+        docs: scanResult.docs,
+        backupBatchId: batchId,
+        batchSize: 50,
+        actor,
+      });
+      setExportedBatchInfo(res);
+      setPruneVerification(null);
+      notify(`Đã xuất ${res.parts.length} tệp Media Archive (${batchId}). Hãy chọn lại tệp để xác minh trước khi dọn.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Lỗi xuất Media Archive', 'error');
+    } finally {
+      setExportingMedia(false);
+    }
+  };
+
+  const handleVerifyMediaFilesForPrune = async (files: FileList | null) => {
+    if (!files || files.length === 0 || !scanResult) return;
+    const rawFiles: Array<{ name: string; content: string }> = [];
+    for (let i = 0; i < files.length; i += 1) {
+      const f = files[i];
+      rawFiles.push({ name: f.name, content: await f.text() });
+    }
+    const expectedIds = scanResult.docs.map((d) => d.id);
+    const v = await verifyMediaArchiveContents(rawFiles, expectedIds);
+    setPruneVerification(v);
+    if (v.valid) {
+      notify(`Xác minh Media Archive ${v.backupBatchId} thành công (${v.coveredDocIds.length} hồ sơ, SHA-256 khớp).`);
+    } else {
+      notify(v.errors[0] || 'Tệp Media Archive không hợp lệ', 'error');
+    }
+  };
+
+  const handleExecuteCleanup = () => {
+    if (!isSuperAdmin || !scanResult || scanResult.docs.length === 0 || !pruneVerification?.valid) return;
     setConfirmCleanupPhotosOpen(true);
   };
 
   const executeCleanupPhotos = async () => {
-    if (!isSuperAdmin || !scanResult || scanResult.docs.length === 0) return;
+    if (!isSuperAdmin || !scanResult || scanResult.docs.length === 0 || !pruneVerification?.valid) return;
     setCleaning(true);
     try {
-      const res = await cleanupOldGuestDocumentPhotos(scanResult.docs, cutoffDate, actor);
+      const res = await executeSafePruneGuestDocuments({
+        docsToClean: scanResult.docs,
+        cutoffDateISO: cutoffDate,
+        backupBatchId: pruneVerification.backupBatchId,
+        backupChecksum: pruneVerification.combinedChecksum,
+        actor,
+      });
       setConfirmCleanupPhotosOpen(false);
       notify(
-        `Đã dọn dẹp ${res.cleanedDocs} hồ sơ ảnh, giải phóng ${formatFileSizeKB(res.freedBytes)}`
+        `Đã dọn an toàn ${res.cleanedDocs} hồ sơ ảnh (Lô ${pruneVerification.backupBatchId}), giải phóng ${formatFileSizeKB(res.freedBytes)}`
       );
       setScanResult(null);
+      setExportedBatchInfo(null);
+      setPruneVerification(null);
     } finally {
       setCleaning(false);
+    }
+  };
+
+  const handleSelectRestoreFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) {
+      setRestoreFiles([]);
+      setRestoreReport(null);
+      return;
+    }
+    const list: Array<{ name: string; content: string }> = [];
+    for (let i = 0; i < files.length; i += 1) {
+      list.push({ name: files[i].name, content: await files[i].text() });
+    }
+    setRestoreFiles(list);
+    setRestoreReport(null);
+  };
+
+  const handleRunRestoreVerify = async (mode: 'dry_run' | 'restore_missing') => {
+    if (!isSuperAdmin || restoreFiles.length === 0) return;
+    setRunningRestore(true);
+    try {
+      const res = await verifyAndRestoreBackupContents({ rawFiles: restoreFiles, mode, actor });
+      setRestoreReport(res);
+      notify(
+        res.checksumValid
+          ? mode === 'dry_run'
+            ? 'Kiểm tra SHA-256 backup hợp lệ 100% (Dry-Run)'
+            : `Đã khôi phục ${res.restoredCount} bản ghi thiếu từ backup`
+          : 'Phát hiện lỗi kiểm tra SHA-256 hoặc định dạng tệp backup',
+        res.checksumValid ? 'success' : 'error'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Lỗi kiểm tra/khôi phục backup', 'error');
+    } finally {
+      setRunningRestore(false);
     }
   };
 
@@ -1943,17 +2053,18 @@ export const SettingsAndAdminView: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 5: SUPERADMIN DATA GOVERNANCE (MANUAL PHOTO CLEANUP & 1-CLICK BACKUP) */}
+      {/* TAB 5: SUPERADMIN DATA GOVERNANCE (SAFE PRUNING & 2-STREAM BACKUP/RESTORE) */}
       {tab === 'data' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           <div className="bg-white border border-[#E5E2DC] rounded-2xl p-6 space-y-4">
             <div className="flex items-center gap-2 text-[15px] font-semibold text-[#1C1B18]">
               <ShieldAlert className="w-5 h-5 text-[#B45309]" strokeWidth={1.5} />
-              Dọn dẹp ảnh giấy tờ cũ thủ công (Chỉ SuperAdmin gốc)
+              Quản lý dữ liệu giấy tờ khách hàng &amp; Dọn ảnh an toàn (SuperAdmin)
             </div>
             <p className="text-[13px] text-[#57534E] leading-relaxed">
-              Xóa trắng chuỗi Base64 trong <code>guest_documents</code> của các đơn đã Check-out
-              trước ngày mốc — giữ nguyên 100% thông tin văn bản của khách và lịch sử lưu trú.
+              Không có tác vụ tự động xóa theo lịch. Hệ thống bắt buộc xuất <strong>Media Archive</strong>{' '}
+              và xác minh lại mã băm <strong>SHA-256</strong> trước khi mở khóa dọn chuỗi Base64 (giữ
+              nguyên metadata <code>isPruned</code>, <code>backupBatchId</code>).
             </p>
 
             {!isSuperAdmin ? (
@@ -1974,6 +2085,7 @@ export const SettingsAndAdminView: React.FC = () => {
                       onClick={() => {
                         setCutoffDate(addDays(todayISO(), -preset.days));
                         setScanResult(null);
+                        setPruneVerification(null);
                       }}
                       className="h-8 px-3 rounded-lg bg-[#F1EFEA] hover:bg-[#E5E2DC] text-[12px] font-medium text-[#1C1B18]"
                     >
@@ -1989,101 +2101,240 @@ export const SettingsAndAdminView: React.FC = () => {
                       onChange={(v) => {
                         setCutoffDate(v);
                         setScanResult(null);
+                        setPruneVerification(null);
                       }}
                     />
                   </div>
+                  <select
+                    value={pruneStatusFilter}
+                    onChange={(e) => {
+                      setPruneStatusFilter(e.target.value as 'checked_out' | 'cancelled' | 'both');
+                      setScanResult(null);
+                      setPruneVerification(null);
+                    }}
+                    className="h-9 px-2.5 rounded-lg border border-[#D4CFC4] bg-white text-[13px] text-[#1C1B18]"
+                  >
+                    <option value="checked_out">Đơn đã Check-out</option>
+                    <option value="cancelled">Đơn đã Hủy</option>
+                    <option value="both">Đã Check-out &amp; Đã Hủy</option>
+                  </select>
                   <button
                     type="button"
                     onClick={handleScanOldPhotos}
                     disabled={scanningCleanup}
                     className="h-9 px-4 rounded-lg border border-[#1B5E4B] text-[#1B5E4B] hover:bg-[#E8F2EE] text-[13px] font-medium"
                   >
-                    {scanningCleanup ? 'Đang quét...' : 'Kiểm tra dung lượng có thể dọn'}
+                    {scanningCleanup ? 'Đang quét...' : 'Quét thống kê & Xem trước'}
                   </button>
                 </div>
 
                 {scanResult && (
-                  <div className="p-4 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] space-y-3 text-[13px]">
-                    <div>
-                      Tìm thấy <strong>{scanResult.docs.length}</strong> hồ sơ ảnh (
-                      <strong>{scanResult.imageCount}</strong> ảnh nén) đã Check-out trước{' '}
-                      <span className="font-mono-num">{formatDateVN(cutoffDate)}</span>. Dự kiến giải
-                      phóng:{' '}
-                      <strong className="font-mono-num text-[#B45309]">
-                        {formatFileSizeKB(scanResult.totalBytes)}
-                      </strong>
-                      .
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">
+                      <div className="p-2.5 rounded-lg bg-[#FAF9F6] border border-[#E7E3DA]">
+                        <div className="text-[#8A847C]">Tổng hồ sơ</div>
+                        <div className="font-bold font-mono-num text-[14px]">{scanResult.totalDocs}</div>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-[#FAF9F6] border border-[#E7E3DA]">
+                        <div className="text-[#8A847C]">Còn ảnh</div>
+                        <div className="font-bold font-mono-num text-[14px] text-[#B45309]">{scanResult.activeDocsCount}</div>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-[#FAF9F6] border border-[#E7E3DA]">
+                        <div className="text-[#8A847C]">Đã dọn</div>
+                        <div className="font-bold font-mono-num text-[14px] text-[#0F5132]">{scanResult.prunedDocsCount}</div>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-[#FAF9F6] border border-[#E7E3DA]">
+                        <div className="text-[#8A847C]">Dung lượng ảnh</div>
+                        <div className="font-bold font-mono-num text-[14px]">{formatFileSizeKB(scanResult.totalActiveBytes)}</div>
+                      </div>
                     </div>
-                    {scanResult.docs.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={handleExecuteCleanup}
-                        disabled={cleaning}
-                        className="h-9 px-4 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-[13px] font-medium"
-                      >
-                        {cleaning ? 'Đang xóa ảnh Base64...' : 'Xác nhận dọn dẹp ảnh giấy tờ cũ'}
-                      </button>
-                    )}
+
+                    <div className="p-4 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] space-y-3 text-[13px]">
+                      <div>
+                        Đủ điều kiện dọn: <strong>{scanResult.docs.length}</strong> hồ sơ (
+                        <strong>{scanResult.imageCount}</strong> ảnh nén) — Dự kiến giải phóng:{' '}
+                        <strong className="font-mono-num text-[#B45309]">
+                          {formatFileSizeKB(scanResult.totalBytes)}
+                        </strong>
+                        .
+                      </div>
+
+                      {scanResult.docs.length > 0 && (
+                        <>
+                          <div className="max-h-32 overflow-y-auto bg-white/80 rounded-lg border border-[#FDE68A] divide-y divide-[#F1EFEA] text-[11px]">
+                            {scanResult.docs.slice(0, 20).map((gd) => (
+                              <div key={gd.id} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                                <span className="font-medium text-[#1C1B18] truncate">{gd.guestName} ({gd.id})</span>
+                                <span className="font-mono-num text-[#57534E] whitespace-nowrap">
+                                  {formatFileSizeKB(gd.totalSizeBytes || 0)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={handleExportMediaArchive}
+                              disabled={exportingMedia}
+                              className="h-9 px-3.5 rounded-lg bg-[#1B5E4B] hover:bg-[#144839] text-white text-[12px] font-medium inline-flex items-center gap-1.5"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              {exportingMedia ? 'Đang xuất lô...' : '1. Xuất Media Archive (≤50 hồ sơ/tệp)'}
+                            </button>
+                          </div>
+
+                          {exportedBatchInfo && (
+                            <div className="text-[11px] text-[#0F5132] bg-[#E8F3EC] px-2.5 py-1.5 rounded-lg">
+                              Đã xuất lô <strong>{exportedBatchInfo.backupBatchId}</strong> ({exportedBatchInfo.parts.length} tệp).
+                            </div>
+                          )}
+
+                          <div className="pt-1 space-y-1.5">
+                            <label className="block text-[12px] font-medium text-[#1C1B18]">
+                              2. Chọn lại tệp <code>MediaArchive_*.json</code> vừa tải để xác minh SHA-256:
+                            </label>
+                            <input
+                              type="file"
+                              multiple
+                              accept=".json,application/json"
+                              onChange={(e) => handleVerifyMediaFilesForPrune(e.target.files)}
+                              className="block w-full text-[12px] text-[#57534E] file:mr-2 file:py-1 file:px-2.5 file:rounded-md file:border file:border-[#D4CFC4] file:bg-white file:text-[12px] file:font-medium"
+                            />
+                            {pruneVerification && (
+                              <div
+                                className={`p-2 rounded-lg text-[12px] ${
+                                  pruneVerification.valid
+                                    ? 'bg-[#E8F3EC] text-[#0F5132]'
+                                    : 'bg-[#FEE2E2] text-[#991B1B]'
+                                }`}
+                              >
+                                {pruneVerification.valid
+                                  ? `✓ Hợp lệ (${pruneVerification.backupBatchId}, đủ ${pruneVerification.coveredDocIds.length} hồ sơ, SHA-256 khớp)`
+                                  : pruneVerification.errors.join(' | ')}
+                              </div>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={handleExecuteCleanup}
+                            disabled={cleaning || !pruneVerification?.valid}
+                            className="h-9 px-4 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-[13px] font-medium disabled:opacity-40"
+                          >
+                            {cleaning ? 'Đang xóa ảnh Base64...' : 'Xác nhận dọn ảnh'}
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 )}
               </>
             )}
           </div>
 
-          <div className="bg-white border border-[#E5E2DC] rounded-2xl p-6 space-y-4">
-            <div className="flex items-center gap-2 text-[15px] font-semibold text-[#1C1B18]">
-              <Database className="w-5 h-5 text-[#1B5E4B]" strokeWidth={1.5} />
-              Sao lưu toàn bộ dữ liệu 1 chạm (Chỉ SuperAdmin gốc)
-            </div>
-            <p className="text-[13px] text-[#57534E] leading-relaxed">
-              Xuất toàn bộ dữ liệu khách sạn (chuẩn ngày dd/mm/YYYY) ra file Excel nhiều sheet hoặc
-              JSON.
-            </p>
-
-            {!isSuperAdmin ? (
-              <div className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E5E2DC] text-[12px] text-[#8A847C]">
-                Tính năng sao lưu toàn bộ chỉ dành cho tài khoản SuperAdmin gốc.
+          <div className="bg-white border border-[#E5E2DC] rounded-2xl p-6 space-y-5">
+            <div className="space-y-3">
+              <div className="flex items-center gap-2 text-[15px] font-semibold text-[#1C1B18]">
+                <Database className="w-5 h-5 text-[#1B5E4B]" strokeWidth={1.5} />
+                Sao lưu 2 luồng (Core Data 0 Base64 &amp; Excel)
               </div>
-            ) : (
-              <div className="flex flex-wrap gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await Promise.all([
-                      ensureBookingsHistoryLoaded(true, 0),
-                      ensureFinanceHistoryLoaded(true, 0),
-                      ensureGuestsLoaded(true, 0),
-                      ensureGroupsLoaded(true),
-                      ensureOtaDataLoaded(true),
-                      ensureAuditLogsLoaded(true),
-                    ]);
-                    const file = await exportFullBackupExcel(buildBackupBundle(), actor);
-                    notify(`Đã xuất file sao lưu Excel: ${file}`);
-                  }}
-                  className="h-10 px-4 rounded-lg bg-[#1B5E4B] hover:bg-[#144839] text-white text-[13px] font-medium inline-flex items-center gap-2"
-                >
-                  <Download className="w-4 h-4" strokeWidth={1.5} />
-                  Xuất Excel nhiều sheet (.xlsx)
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await Promise.all([
-                      ensureBookingsHistoryLoaded(true, 0),
-                      ensureFinanceHistoryLoaded(true, 0),
-                      ensureGuestsLoaded(true, 0),
-                      ensureGroupsLoaded(true),
-                      ensureOtaDataLoaded(true),
-                      ensureAuditLogsLoaded(true),
-                    ]);
-                    const file = await exportFullBackupJson(buildBackupBundle(), actor);
-                    notify(`Đã xuất file sao lưu JSON: ${file}`);
-                  }}
-                  className="h-10 px-4 rounded-lg border border-[#E5E2DC] bg-white hover:bg-[#FAF9F6] text-[#1C1B18] text-[13px] font-medium inline-flex items-center gap-2"
-                >
-                  <Download className="w-4 h-4" strokeWidth={1.5} />
-                  Xuất dữ liệu gốc (.json)
-                </button>
+              <p className="text-[13px] text-[#57534E] leading-relaxed">
+                Luồng 1 (<code>CoreDataBackup_YYYY-MM-DD.json</code>) xuất toàn bộ dữ liệu nghiệp vụ,
+                bảng điều chỉnh, <code>monthly_summaries</code> và metadata giấy tờ (<strong>0 Base64</strong>)
+                kèm SHA-256 manifest.
+              </p>
+
+              {!isSuperAdmin ? (
+                <div className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E5E2DC] text-[12px] text-[#8A847C]">
+                  Tính năng sao lưu toàn bộ chỉ dành cho tài khoản SuperAdmin gốc.
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await Promise.all([
+                        ensureBookingsHistoryLoaded(true, 0),
+                        ensureFinanceHistoryLoaded(true, 0),
+                        ensureGuestsLoaded(true, 0),
+                        ensureGroupsLoaded(true),
+                        ensureOtaDataLoaded(true),
+                        ensureAuditLogsLoaded(true),
+                      ]);
+                      const file = await exportFullBackupExcel(buildBackupBundle(), actor);
+                      notify(`Đã xuất file sao lưu Core Excel: ${file}`);
+                    }}
+                    className="h-10 px-4 rounded-lg bg-[#1B5E4B] hover:bg-[#144839] text-white text-[13px] font-medium inline-flex items-center gap-2"
+                  >
+                    <Download className="w-4 h-4" strokeWidth={1.5} />
+                    Xuất Core Excel (.xlsx)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await exportCoreDataBackupJson(buildBackupBundle(), actor);
+                      notify(`Đã xuất Core Backup JSON: ${res.fileName}`);
+                    }}
+                    className="h-10 px-4 rounded-lg border border-[#E5E2DC] bg-white hover:bg-[#FAF9F6] text-[#1C1B18] text-[13px] font-medium inline-flex items-center gap-2"
+                  >
+                    <Download className="w-4 h-4" strokeWidth={1.5} />
+                    Xuất Core Data JSON (.json)
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {isSuperAdmin && (
+              <div className="pt-4 border-t border-[#E5E2DC] space-y-3">
+                <div className="flex items-center gap-2 text-[14px] font-semibold text-[#1C1B18]">
+                  <Upload className="w-4 h-4 text-[#1B5E4B]" strokeWidth={1.5} />
+                  Kiểm tra toàn vẹn &amp; Khôi phục Backup (SHA-256)
+                </div>
+                <input
+                  type="file"
+                  multiple
+                  accept=".json,application/json"
+                  onChange={(e) => handleSelectRestoreFiles(e.target.files)}
+                  className="block w-full text-[12px] text-[#57534E] file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-[#D4CFC4] file:bg-[#FAF9F6] file:text-[12px] file:font-medium"
+                />
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={runningRestore || restoreFiles.length === 0}
+                    onClick={() => handleRunRestoreVerify('dry_run')}
+                    className="h-9 px-3.5 rounded-lg border border-[#1B5E4B] text-[#1B5E4B] hover:bg-[#E8F2EE] text-[12px] font-medium disabled:opacity-40"
+                  >
+                    Kiểm tra toàn vẹn (Dry-Run)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={runningRestore || restoreFiles.length === 0}
+                    onClick={() => handleRunRestoreVerify('restore_missing')}
+                    className="h-9 px-3.5 rounded-lg bg-[#0F5132] hover:bg-[#0B3D26] text-white text-[12px] font-medium disabled:opacity-40"
+                  >
+                    Khôi phục bản ghi thiếu
+                  </button>
+                </div>
+                {restoreReport && (
+                  <div
+                    className={`p-3 rounded-xl text-[12px] space-y-1 ${
+                      restoreReport.checksumValid
+                        ? 'bg-[#E8F3EC] text-[#0F5132]'
+                        : 'bg-[#FEE2E2] text-[#991B1B]'
+                    }`}
+                  >
+                    <div className="font-semibold">
+                      {restoreReport.checksumValid ? '✓ SHA-256 hợp lệ' : '✗ Phát hiện lỗi SHA-256'} —{' '}
+                      {restoreReport.mode === 'dry_run'
+                        ? 'Chế độ Dry-Run (0 ghi)'
+                        : `Đã khôi phục ${restoreReport.restoredCount} bản ghi`}
+                    </div>
+                    {restoreReport.details.map((line, idx) => (
+                      <div key={idx}>{line}</div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
