@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { doc, setDoc } from 'firebase/firestore';
 import {
   Bar,
@@ -43,7 +43,14 @@ export const FinanceReportsView: React.FC = () => {
     staffProfile,
     isAdmin,
     notify,
+    ensureBookingsHistoryLoaded,
+    ensureFinanceHistoryLoaded,
   } = usePms();
+
+  useEffect(() => {
+    void ensureBookingsHistoryLoaded();
+    void ensureFinanceHistoryLoaded();
+  }, [ensureBookingsHistoryLoaded, ensureFinanceHistoryLoaded]);
 
   const [subTab, setSubTab] = useState<'pnl' | 'monthly' | 'cashbook' | 'handover'>('pnl');
   const [reclassifyingTx, setReclassifyingTx] = useState<Transaction | null>(null);

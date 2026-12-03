@@ -142,7 +142,23 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
     staffProfile,
     notify,
     triggerUndoBanner,
+    ensureGuestsLoaded,
+    ensureGroupsLoaded,
+    ensureAuditLogsLoaded,
+    ensureFinanceHistoryLoaded,
   } = usePms();
+
+  useEffect(() => {
+    void ensureGuestsLoaded();
+    void ensureGroupsLoaded();
+    void ensureAuditLogsLoaded();
+    void ensureFinanceHistoryLoaded();
+  }, [
+    ensureGuestsLoaded,
+    ensureGroupsLoaded,
+    ensureAuditLogsLoaded,
+    ensureFinanceHistoryLoaded,
+  ]);
 
   const rootBooking = bookings.find((b) => b.id === bookingId);
 

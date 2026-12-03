@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { doc, updateDoc } from 'firebase/firestore';
 import { AlertTriangle, Check, CheckCircle2, Landmark, PlusCircle } from 'lucide-react';
 import { db } from '../lib/firebase';
@@ -25,7 +25,11 @@ interface OtaReconciliationViewProps {
 export const OtaReconciliationView: React.FC<OtaReconciliationViewProps> = ({
   onSelectBooking,
 }) => {
-  const { bookings, otaBatches, otaAdjustments, hotelConfig, isAdmin, actor, notify } = usePms();
+  const { bookings, otaBatches, otaAdjustments, hotelConfig, isAdmin, actor, notify, ensureOtaDataLoaded } = usePms();
+
+  useEffect(() => {
+    void ensureOtaDataLoaded();
+  }, [ensureOtaDataLoaded]);
   const [channelFilter, setChannelFilter] = useState('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [excludedAdjIds, setExcludedAdjIds] = useState<string[]>([]);

@@ -11,12 +11,14 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
   query,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, usernameToInternalEmail } from '../lib/firebase';
@@ -25,7 +27,7 @@ import {
   DEFAULT_HOTEL_CONFIG,
   DEFAULT_SERVICE_CATALOG,
 } from '../lib/seedData';
-import { getBookingFinancialSummary, getDefaultPermissionsForRole } from '../lib/utils';
+import { addDays, getBookingFinancialSummary, getDefaultPermissionsForRole, todayISO } from '../lib/utils';
 import type {
   AuditLog,
   Booking,
@@ -114,6 +116,25 @@ interface PmsContextValue {
   toasts: ToastNotice[];
   dismissToast: (id: string) => void;
 
+  // M1 On-Demand Loaders & Calendar Sliding Window Cache
+  loadBookingsWindow: (startIso: string, endIso: string) => Promise<void>;
+  invalidateCalendarCache: () => void;
+  ensureGuestsLoaded: (force?: boolean, maxLimit?: number) => Promise<void>;
+  ensureGroupsLoaded: (force?: boolean) => Promise<void>;
+  ensureOtaDataLoaded: (force?: boolean) => Promise<void>;
+  ensureFinanceHistoryLoaded: (force?: boolean, maxLimit?: number) => Promise<void>;
+  ensureBookingsHistoryLoaded: (force?: boolean, maxLimit?: number) => Promise<void>;
+  ensureAuditLogsLoaded: (force?: boolean) => Promise<void>;
+  secondaryLoadingMap: {
+    guests: boolean;
+    groups: boolean;
+    ota: boolean;
+    financeHistory: boolean;
+    bookingsHistory: boolean;
+    auditLogs: boolean;
+    calendarWindow: boolean;
+  };
+
   undoBanner: UndoBannerState | null;
   triggerUndoBanner: (banner: Omit<UndoBannerState, 'id' | 'expiresAt'>) => void;
   clearUndoBanner: () => void;
@@ -134,11 +155,15 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const [roomTypes, setRoomTypes] = useState<RoomType[]>([]);
   const [rooms, setRooms] = useState<Room[]>([]);
-  const [bookings, setBookings] = useState<Booking[]>([]);
+  const [hotWindowBookings, setHotWindowBookings] = useState<Booking[]>([]);
+  const [activeStatusBookings, setActiveStatusBookings] = useState<Booking[]>([]);
+  const [calendarWindowBookings, setCalendarWindowBookings] = useState<Booking[]>([]);
+  const [historicalBookings, setHistoricalBookings] = useState<Booking[]>([]);
   const [groups, setGroups] = useState<BookingGroup[]>([]);
   const [guests, setGuests] = useState<Guest[]>([]);
   const [customerGroups, setCustomerGroups] = useState<CustomerGroup[]>([]);
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [hotTransactions, setHotTransactions] = useState<Transaction[]>([]);
+  const [historicalTransactions, setHistoricalTransactions] = useState<Transaction[]>([]);
   const [otaBatches, setOtaBatches] = useState<OtaPayoutBatch[]>([]);
   const [otaAdjustments, setOtaAdjustments] = useState<OtaAdjustment[]>([]);
   const [postCheckoutAdjustments, setPostCheckoutAdjustments] = useState<PostCheckoutAdjustment[]>(
@@ -148,6 +173,24 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [shiftHandovers, setShiftHandovers] = useState<ShiftHandover[]>([]);
   const [staffUsers, setStaffUsers] = useState<StaffUser[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [secondaryLoadingMap, setSecondaryLoadingMap] = useState({
+    guests: false,
+    groups: false,
+    ota: false,
+    financeHistory: false,
+    bookingsHistory: false,
+    auditLogs: false,
+    calendarWindow: false,
+  });
+  const loadedFlagsRef = React.useRef({
+    guests: false,
+    groups: false,
+    ota: false,
+    financeHistory: false,
+    bookingsHistory: false,
+    auditLogs: false,
+  });
+  const calendarMonthCacheRef = React.useRef<Map<string, Booking[]>>(new Map());
   const [dataLoaded, setDataLoaded] = useState(false);
   const [hydrationMap, setHydrationMap] = useState<{
     config: boolean;
@@ -576,39 +619,47 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
+    const sevenDaysAgoIso = addDays(todayISO(), -7);
+    const fourteenDaysAgoIso = addDays(todayISO(), -14);
+    const thirtyDaysAgoIso = addDays(todayISO(), -30);
+
+    // M1 OPT-1.1: Hot State Bookings = active (in_house / reserved) + recent 7-day checkOuts
+    let hotWinDone = false;
+    let hotActDone = false;
+    const checkBookingsHydrated = () => {
+      if (hotWinDone && hotActDone) markHydrated('bookings');
+    };
+
     unsubs.push(
       onSnapshot(
-        collection(db, 'bookings'),
+        query(collection(db, 'bookings'), where('checkOut', '>=', sevenDaysAgoIso)),
         (snap) => {
           const list = snap.docs.map((d) => {
             const raw = d.data() as Partial<Booking>;
-            return {
-              ...raw,
-              bookingMode: raw.bookingMode || 'daily',
-            } as Booking;
+            return { ...raw, bookingMode: raw.bookingMode || 'daily' } as Booking;
           });
-          list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-          setBookings(list);
-          markHydrated('bookings');
+          setHotWindowBookings(list);
+          hotWinDone = true;
+          checkBookingsHydrated();
         },
         handleSnapshotErr
       )
     );
 
     unsubs.push(
-      onSnapshot(collection(db, 'booking_groups'), (snap) => {
-        const list = snap.docs.map((d) => d.data() as BookingGroup);
-        list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        setGroups(list);
-      })
-    );
-
-    unsubs.push(
-      onSnapshot(collection(db, 'guests'), (snap) => {
-        const list = snap.docs.map((d) => d.data() as Guest);
-        list.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-        setGuests(list);
-      })
+      onSnapshot(
+        query(collection(db, 'bookings'), where('status', 'in', ['in_house', 'reserved'])),
+        (snap) => {
+          const list = snap.docs.map((d) => {
+            const raw = d.data() as Partial<Booking>;
+            return { ...raw, bookingMode: raw.bookingMode || 'daily' } as Booking;
+          });
+          setActiveStatusBookings(list);
+          hotActDone = true;
+          checkBookingsHydrated();
+        },
+        handleSnapshotErr
+      )
     );
 
     unsubs.push(
@@ -623,57 +674,40 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
     );
 
+    // M1 OPT-1.1: Hot State Transactions = last 14 days (full history loads on-demand in Finance/Detail)
     unsubs.push(
       onSnapshot(
-        collection(db, 'transactions'),
+        query(collection(db, 'transactions'), where('date', '>=', fourteenDaysAgoIso)),
         (snap) => {
           const list = snap.docs.map((d) => d.data() as Transaction);
           list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-          setTransactions(list);
+          setHotTransactions(list);
           markHydrated('finance');
         },
         handleSnapshotErr
       )
     );
 
+    // M1 OPT-1.1: Only open/active maintenances & latest 15 shift handovers
     unsubs.push(
-      onSnapshot(collection(db, 'ota_payout_batches'), (snap) => {
-        const list = snap.docs.map((d) => d.data() as OtaPayoutBatch);
-        list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        setOtaBatches(list);
-      })
+      onSnapshot(
+        query(collection(db, 'room_maintenances'), where('status', '!=', 'completed')),
+        (snap) => {
+          const list = snap.docs.map((d) => d.data() as RoomMaintenance);
+          list.sort((a, b) => b.reportedAt.localeCompare(a.reportedAt));
+          setMaintenances(list);
+        }
+      )
     );
 
     unsubs.push(
-      onSnapshot(collection(db, 'ota_adjustments'), (snap) => {
-        const list = snap.docs.map((d) => d.data() as OtaAdjustment);
-        list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        setOtaAdjustments(list);
-      })
-    );
-
-    unsubs.push(
-      onSnapshot(collection(db, 'post_checkout_adjustments'), (snap) => {
-        const list = snap.docs.map((d) => d.data() as PostCheckoutAdjustment);
-        list.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-        setPostCheckoutAdjustments(list);
-      })
-    );
-
-    unsubs.push(
-      onSnapshot(collection(db, 'room_maintenances'), (snap) => {
-        const list = snap.docs.map((d) => d.data() as RoomMaintenance);
-        list.sort((a, b) => b.reportedAt.localeCompare(a.reportedAt));
-        setMaintenances(list);
-      })
-    );
-
-    unsubs.push(
-      onSnapshot(collection(db, 'shift_handovers'), (snap) => {
-        const list = snap.docs.map((d) => d.data() as ShiftHandover);
-        list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        setShiftHandovers(list);
-      })
+      onSnapshot(
+        query(collection(db, 'shift_handovers'), orderBy('createdAt', 'desc'), limit(15)),
+        (snap) => {
+          const list = snap.docs.map((d) => d.data() as ShiftHandover);
+          setShiftHandovers(list);
+        }
+      )
     );
 
     // Privacy isolation: only managers/SuperAdmin subscribe to full staff_users list;
@@ -721,15 +755,6 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         })
       );
     }
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'audit_logs'), orderBy('timestamp', 'desc'), limit(250)),
-        (snap) => {
-          setAuditLogs(snap.docs.map((d) => d.data() as AuditLog));
-        }
-      )
-    );
 
     return () => {
       unsubs.forEach((fn) => fn());
@@ -836,6 +861,232 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     notify('Chức năng tạo dữ liệu mẫu đã được khóa vĩnh viễn trên hệ thống vận hành chính thức.', 'warning');
   }, [notify]);
 
+  // M1 OPT-1.1 & 1.2: Merge Hot Bookings + Calendar Window Bookings + Historical Bookings (Hot State always takes precedence)
+  const hotBookings = useMemo(() => {
+    const map = new Map<string, Booking>();
+    for (const b of hotWindowBookings) map.set(b.id, b);
+    for (const b of activeStatusBookings) map.set(b.id, b);
+    return Array.from(map.values()).sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+  }, [hotWindowBookings, activeStatusBookings]);
+
+  const bookings = useMemo(() => {
+    const map = new Map<string, Booking>();
+    for (const b of historicalBookings) map.set(b.id, b);
+    for (const b of calendarWindowBookings) map.set(b.id, b);
+    for (const b of hotBookings) map.set(b.id, b);
+    return Array.from(map.values()).sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+  }, [historicalBookings, calendarWindowBookings, hotBookings]);
+
+  const transactions = useMemo(() => {
+    const map = new Map<string, Transaction>();
+    for (const t of historicalTransactions) map.set(t.id, t);
+    for (const t of hotTransactions) map.set(t.id, t);
+    return Array.from(map.values()).sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+  }, [historicalTransactions, hotTransactions]);
+
+  // Auto-invalidate monthly RAM cache entries when Hot State updates (new/edited/cancelled bookings)
+  const invalidateCalendarCache = useCallback(() => {
+    calendarMonthCacheRef.current.clear();
+  }, []);
+
+  const loadBookingsWindow = useCallback(async (startIso: string, endIso: string) => {
+    if (!startIso || !endIso || endIso < startIso) return;
+    // Compute YYYY-MM month keys covered by [startIso, endIso]
+    const months: string[] = [];
+    let cursor = startIso.slice(0, 7);
+    const endMonth = endIso.slice(0, 7);
+    let guard = 0;
+    while (cursor <= endMonth && guard < 36) {
+      months.push(cursor);
+      const [y, m] = cursor.split('-').map(Number);
+      const nextY = m === 12 ? y + 1 : y;
+      const nextM = m === 12 ? 1 : m + 1;
+      cursor = `${nextY}-${String(nextM).padStart(2, '0')}`;
+      guard++;
+    }
+
+    const allCached = months.every((m) => calendarMonthCacheRef.current.has(m));
+    if (allCached) {
+      const merged = new Map<string, Booking>();
+      for (const m of months) {
+        for (const b of calendarMonthCacheRef.current.get(m) || []) {
+          merged.set(b.id, b);
+        }
+      }
+      setCalendarWindowBookings(Array.from(merged.values()));
+      return;
+    }
+
+    setSecondaryLoadingMap((prev) => ({ ...prev, calendarWindow: true }));
+    try {
+      // Bounded single-field range query on checkOut guarantees 0 missed cross-month stays (up to 95-night stays) without scanning future years
+      const upperCheckOut = addDays(endIso, 95);
+      const snap = await getDocs(
+        query(
+          collection(db, 'bookings'),
+          where('checkOut', '>=', startIso),
+          where('checkOut', '<=', upperCheckOut)
+        )
+      );
+      const inRange: Booking[] = [];
+      snap.forEach((d) => {
+        const raw = d.data() as Partial<Booking>;
+        const b = { ...raw, bookingMode: raw.bookingMode || 'daily' } as Booking;
+        if ((b.checkIn || '') <= endIso) {
+          inRange.push(b);
+        }
+      });
+
+      // Partition into YYYY-MM RAM cache
+      for (const m of months) {
+        const mStart = `${m}-01`;
+        const mEnd = `${m}-31`;
+        const mList = inRange.filter((b) => {
+          const ci = b.checkIn || '';
+          const co = b.bookingMode === 'hourly' ? ci : b.checkOut || ci;
+          return ci <= mEnd && co >= mStart;
+        });
+        calendarMonthCacheRef.current.set(m, mList);
+      }
+      setCalendarWindowBookings(inRange);
+    } finally {
+      setSecondaryLoadingMap((prev) => ({ ...prev, calendarWindow: false }));
+    }
+  }, []);
+
+  const ensureGuestsLoaded = useCallback(async (force = false, maxLimit = 500) => {
+    if (loadedFlagsRef.current.guests && !force) return;
+    setSecondaryLoadingMap((prev) => ({ ...prev, guests: true }));
+    try {
+      const q =
+        maxLimit > 0
+          ? query(collection(db, 'guests'), orderBy('updatedAt', 'desc'), limit(maxLimit))
+          : collection(db, 'guests');
+      const snap = await getDocs(q);
+      const list = snap.docs.map((d) => d.data() as Guest);
+      list.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      setGuests(list);
+      loadedFlagsRef.current.guests = true;
+    } finally {
+      setSecondaryLoadingMap((prev) => ({ ...prev, guests: false }));
+    }
+  }, []);
+
+  const ensureGroupsLoaded = useCallback(async (force = false) => {
+    if (loadedFlagsRef.current.groups && !force) return;
+    setSecondaryLoadingMap((prev) => ({ ...prev, groups: true }));
+    try {
+      const snap = await getDocs(collection(db, 'booking_groups'));
+      const list = snap.docs.map((d) => d.data() as BookingGroup);
+      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      setGroups(list);
+      loadedFlagsRef.current.groups = true;
+    } finally {
+      setSecondaryLoadingMap((prev) => ({ ...prev, groups: false }));
+    }
+  }, []);
+
+  const ensureOtaDataLoaded = useCallback(async (force = false) => {
+    if (loadedFlagsRef.current.ota && !force) return;
+    setSecondaryLoadingMap((prev) => ({ ...prev, ota: true }));
+    try {
+      const [batchesSnap, adjSnap, unsettledSnap] = await Promise.all([
+        getDocs(collection(db, 'ota_payout_batches')),
+        getDocs(collection(db, 'ota_adjustments')),
+        getDocs(
+          query(
+            collection(db, 'bookings'),
+            where('otaSettlementStatus', 'in', ['unsettled', 'pending_ota'])
+          )
+        ),
+      ]);
+      const batches = batchesSnap.docs.map((d) => d.data() as OtaPayoutBatch);
+      batches.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      setOtaBatches(batches);
+
+      const adjs = adjSnap.docs.map((d) => d.data() as OtaAdjustment);
+      adjs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      setOtaAdjustments(adjs);
+
+      const unsettled = unsettledSnap.docs.map((d) => {
+        const raw = d.data() as Partial<Booking>;
+        return { ...raw, bookingMode: raw.bookingMode || 'daily' } as Booking;
+      });
+      if (unsettled.length > 0) {
+        setHistoricalBookings((prev) => {
+          const map = new Map(prev.map((b) => [b.id, b]));
+          for (const u of unsettled) map.set(u.id, u);
+          return Array.from(map.values());
+        });
+      }
+      loadedFlagsRef.current.ota = true;
+    } finally {
+      setSecondaryLoadingMap((prev) => ({ ...prev, ota: false }));
+    }
+  }, []);
+
+  const ensureBookingsHistoryLoaded = useCallback(async (force = false, maxLimit = 500) => {
+    if (loadedFlagsRef.current.bookingsHistory && !force) return;
+    setSecondaryLoadingMap((prev) => ({ ...prev, bookingsHistory: true }));
+    try {
+      const q =
+        maxLimit > 0
+          ? query(collection(db, 'bookings'), orderBy('createdAt', 'desc'), limit(maxLimit))
+          : collection(db, 'bookings');
+      const snap = await getDocs(q);
+      const list = snap.docs.map((d) => {
+        const raw = d.data() as Partial<Booking>;
+        return { ...raw, bookingMode: raw.bookingMode || 'daily' } as Booking;
+      });
+      setHistoricalBookings(list);
+      loadedFlagsRef.current.bookingsHistory = true;
+    } finally {
+      setSecondaryLoadingMap((prev) => ({ ...prev, bookingsHistory: false }));
+    }
+  }, []);
+
+  const ensureFinanceHistoryLoaded = useCallback(async (force = false, maxLimit = 500) => {
+    if (loadedFlagsRef.current.financeHistory && !force) return;
+    setSecondaryLoadingMap((prev) => ({ ...prev, financeHistory: true }));
+    try {
+      const txQ =
+        maxLimit > 0
+          ? query(collection(db, 'transactions'), orderBy('date', 'desc'), limit(maxLimit))
+          : collection(db, 'transactions');
+      const [txSnap, postAdjSnap] = await Promise.all([
+        getDocs(txQ),
+        getDocs(collection(db, 'post_checkout_adjustments')),
+      ]);
+      setHistoricalTransactions(txSnap.docs.map((d) => d.data() as Transaction));
+      const pAdj = postAdjSnap.docs.map((d) => d.data() as PostCheckoutAdjustment);
+      pAdj.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+      setPostCheckoutAdjustments(pAdj);
+      loadedFlagsRef.current.financeHistory = true;
+    } finally {
+      setSecondaryLoadingMap((prev) => ({ ...prev, financeHistory: false }));
+    }
+  }, []);
+
+  const ensureAuditLogsLoaded = useCallback(async (force = false) => {
+    if (loadedFlagsRef.current.auditLogs && !force) return;
+    setSecondaryLoadingMap((prev) => ({ ...prev, auditLogs: true }));
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'audit_logs'), orderBy('timestamp', 'desc'), limit(250))
+      );
+      setAuditLogs(snap.docs.map((d) => d.data() as AuditLog));
+      loadedFlagsRef.current.auditLogs = true;
+    } finally {
+      setSecondaryLoadingMap((prev) => ({ ...prev, auditLogs: false }));
+    }
+  }, []);
+
   // Real-time financial enrichment: synchronize every booking's paidAmount, guestPaid, depositPaid, otaReceivableAmount, and balanceDue with active transactions
   const enrichedBookings = useMemo(() => {
     const txsByBookingId = new Map<string, Transaction[]>();
@@ -859,11 +1110,12 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [bookings, transactions]);
 
-  // One-time idempotent Firestore sync to heal any historical booking documents (e.g. LIK00842) whose stored guestPaid/paidAmount/balanceDue was out of sync with transactions
+  // M1 OPT-1.1: Restrict one-time Firestore payment sync strictly to Hot State bookings within the 30-day transaction window
   useEffect(() => {
     if (!dataLoaded || !staffProfile || paymentSyncCheckedRef.current) return;
+    const thirtyDaysAgoIso = addDays(todayISO(), -30);
     const txsByBookingId = new Map<string, Transaction[]>();
-    for (const tx of transactions) {
+    for (const tx of hotTransactions) {
       if (!tx.bookingId) continue;
       const arr = txsByBookingId.get(tx.bookingId);
       if (arr) arr.push(tx);
@@ -879,7 +1131,8 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       otaReceivableAmount: number;
     }> = [];
 
-    for (const b of bookings) {
+    for (const b of hotBookings) {
+      if ((b.checkIn || '') < thirtyDaysAgoIso) continue;
       const bTxs = txsByBookingId.get(b.id) || [];
       const fin = getBookingFinancialSummary(b, bTxs);
       const needsUpdate =
@@ -919,7 +1172,7 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await batch.commit().catch(() => {});
       }
     })();
-  }, [dataLoaded, staffProfile, bookings, transactions]);
+  }, [dataLoaded, staffProfile, hotBookings, hotTransactions]);
 
   // v2.2.2 BUG-03: Idempotent auto-migration of `hotel_config/main.bookingSources` (Owner / SuperAdmin only, runs max once/session)
   useEffect(() => {
@@ -975,6 +1228,15 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     notify,
     toasts,
     dismissToast,
+    loadBookingsWindow,
+    invalidateCalendarCache,
+    ensureGuestsLoaded,
+    ensureGroupsLoaded,
+    ensureOtaDataLoaded,
+    ensureFinanceHistoryLoaded,
+    ensureBookingsHistoryLoaded,
+    ensureAuditLogsLoaded,
+    secondaryLoadingMap,
     undoBanner,
     triggerUndoBanner,
     clearUndoBanner,

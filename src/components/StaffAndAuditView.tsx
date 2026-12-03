@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   KeyRound,
   Lock,
@@ -32,8 +32,12 @@ const PERM_LABELS: Array<{ key: keyof StaffPermissions; label: string }> = [
 ];
 
 export const StaffAndAuditView: React.FC = () => {
-  const { staffProfile, staffUsers, auditLogs, canManageStaff, actor, notify } = usePms();
+  const { staffProfile, staffUsers, auditLogs, canManageStaff, actor, notify, ensureAuditLogsLoaded } = usePms();
   const [subTab, setSubTab] = useState<'account' | 'audit'>('account');
+
+  useEffect(() => {
+    void ensureAuditLogsLoaded();
+  }, [ensureAuditLogsLoaded]);
 
   // Manager: Create new staff (Firestore username + SHA-256 password)
   const [newUsername, setNewUsername] = useState('');

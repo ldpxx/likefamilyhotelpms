@@ -85,6 +85,12 @@ export const SettingsAndAdminView: React.FC = () => {
     staffProfile,
     actor,
     notify,
+    ensureBookingsHistoryLoaded,
+    ensureFinanceHistoryLoaded,
+    ensureGuestsLoaded,
+    ensureGroupsLoaded,
+    ensureOtaDataLoaded,
+    ensureAuditLogsLoaded,
   } = usePms();
 
   const canManageRoomsAndSources =
@@ -2043,6 +2049,14 @@ export const SettingsAndAdminView: React.FC = () => {
                 <button
                   type="button"
                   onClick={async () => {
+                    await Promise.all([
+                      ensureBookingsHistoryLoaded(true, 0),
+                      ensureFinanceHistoryLoaded(true, 0),
+                      ensureGuestsLoaded(true, 0),
+                      ensureGroupsLoaded(true),
+                      ensureOtaDataLoaded(true),
+                      ensureAuditLogsLoaded(true),
+                    ]);
                     const file = await exportFullBackupExcel(buildBackupBundle(), actor);
                     notify(`Đã xuất file sao lưu Excel: ${file}`);
                   }}
@@ -2054,6 +2068,14 @@ export const SettingsAndAdminView: React.FC = () => {
                 <button
                   type="button"
                   onClick={async () => {
+                    await Promise.all([
+                      ensureBookingsHistoryLoaded(true, 0),
+                      ensureFinanceHistoryLoaded(true, 0),
+                      ensureGuestsLoaded(true, 0),
+                      ensureGroupsLoaded(true),
+                      ensureOtaDataLoaded(true),
+                      ensureAuditLogsLoaded(true),
+                    ]);
                     const file = await exportFullBackupJson(buildBackupBundle(), actor);
                     notify(`Đã xuất file sao lưu JSON: ${file}`);
                   }}

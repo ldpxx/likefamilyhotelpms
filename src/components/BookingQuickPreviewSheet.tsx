@@ -47,8 +47,12 @@ export const BookingQuickPreviewSheet: React.FC<BookingQuickPreviewSheetProps> =
   onClose,
   onOpenDetail,
 }) => {
-  const { bookings, groups, hotelConfig, actor, notify } = usePms();
+  const { bookings, groups, hotelConfig, actor, notify, ensureGroupsLoaded } = usePms();
   const booking = bookings.find((b) => b.id === bookingId);
+
+  useEffect(() => {
+    void ensureGroupsLoaded();
+  }, [ensureGroupsLoaded]);
 
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [editingNote, setEditingNote] = useState(false);

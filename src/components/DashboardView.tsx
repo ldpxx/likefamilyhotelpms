@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -59,11 +59,35 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onGoToRooms,
   onGoToCalendar,
 }) => {
-  const { activeRooms: rooms, bookings, transactions, hotelConfig, staffProfile } = usePms();
+  const {
+    activeRooms: rooms,
+    bookings,
+    transactions,
+    hotelConfig,
+    staffProfile,
+    loadBookingsWindow,
+    ensureBookingsHistoryLoaded,
+    ensureFinanceHistoryLoaded,
+  } = usePms();
   const today = todayISO();
 
   const [period, setPeriod] = useState<PeriodKey>('today');
   const [queueTab, setQueueTab] = useState<QueueTab>('arriving');
+
+  useEffect(() => {
+    if (period === '30d' || period === 'this_month') {
+      void ensureBookingsHistoryLoaded();
+      void ensureFinanceHistoryLoaded();
+    } else {
+      void loadBookingsWindow(addDays(today, -14), addDays(today, 30));
+    }
+  }, [
+    period,
+    today,
+    loadBookingsWindow,
+    ensureBookingsHistoryLoaded,
+    ensureFinanceHistoryLoaded,
+  ]);
 
   // Compute current & comparison date ranges
   const { fromDate, toDate, prevFrom, prevTo, rangeLabel } = useMemo(() => {

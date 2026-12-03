@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Clock, History, UserCheck, X } from 'lucide-react';
 import { usePms } from '../context/PmsContext';
 import type { Booking, BookingMode, DailyRate, Guest, PaymentMethod, Room } from '../types/pms';
@@ -55,7 +55,12 @@ export const BookingCreateModal: React.FC<BookingCreateModalProps> = ({
     actor,
     staffProfile,
     notify,
+    ensureGuestsLoaded,
   } = usePms();
+
+  useEffect(() => {
+    void ensureGuestsLoaded();
+  }, [ensureGuestsLoaded]);
 
   const [bookingMode, setBookingMode] = useState<BookingMode>('daily');
   const [roomId, setRoomId] = useState(initialRoom?.id || activeRooms[0]?.id || '');

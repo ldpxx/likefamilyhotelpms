@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -74,8 +74,26 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
   onOpenNewSingle,
   onOpenNewGroup,
 }) => {
-  const { bookings, rooms, groups, guests, customerGroups, isAdmin, actor, notify } = usePms();
+  const {
+    bookings,
+    rooms,
+    groups,
+    guests,
+    customerGroups,
+    isAdmin,
+    actor,
+    notify,
+    ensureBookingsHistoryLoaded,
+    ensureGroupsLoaded,
+    ensureGuestsLoaded,
+  } = usePms();
   const [subTab, setSubTab] = useState<'bookings' | 'groups' | 'asm_guests'>('bookings');
+
+  useEffect(() => {
+    void ensureBookingsHistoryLoaded();
+    void ensureGroupsLoaded();
+    void ensureGuestsLoaded();
+  }, [ensureBookingsHistoryLoaded, ensureGroupsLoaded, ensureGuestsLoaded]);
 
   // Tab 1: Bookings multi-filter & sort state
   const [searchText, setSearchText] = useState('');

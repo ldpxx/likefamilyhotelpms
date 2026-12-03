@@ -70,7 +70,7 @@ export const TimelineCalendarView: React.FC<TimelineCalendarViewProps> = ({
   onOpenMobileMenu,
   onOpenNewBooking,
 }) => {
-  const { activeRooms: rooms, roomTypes, bookings, maintenances } = usePms();
+  const { activeRooms: rooms, roomTypes, bookings, maintenances, loadBookingsWindow } = usePms();
   const today = todayISO();
 
   const [isMobile, setIsMobile] = useState<boolean>(() =>
@@ -88,6 +88,13 @@ export const TimelineCalendarView: React.FC<TimelineCalendarViewProps> = ({
   const [zoomDays, setZoomDays] = useState<ZoomLevel>(30);
   const [windowStart, setWindowStart] = useState(() => addDays(today, -14));
   const [windowLength, setWindowLength] = useState<number>(75);
+
+  // M1 OPT-1.2: Calendar Sliding Window + monthly RAM cache (3 days buffer before, 7 days after)
+  useEffect(() => {
+    const startIso = addDays(windowStart, -3);
+    const endIso = addDays(windowStart, windowLength + 7);
+    void loadBookingsWindow(startIso, endIso);
+  }, [windowStart, windowLength, loadBookingsWindow]);
   const [jumpDate, setJumpDate] = useState(today);
   const [showMobileMonthPicker, setShowMobileMonthPicker] = useState(false);
   const [floorFilter, setFloorFilter] = useState('all');
