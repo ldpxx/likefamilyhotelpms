@@ -72,6 +72,7 @@ import {
   todayISO,
 } from './utils';
 import { estimateBase64Bytes } from './imageCompression';
+import { buildBookingSearchTokens, buildGuestSearchTokens } from './searchTokens';
 
 export interface ActorInfo {
   uid: string;
@@ -301,6 +302,11 @@ export async function upsertGuestProfile(
     totalStays: nextStays,
     totalSpent: matched?.totalSpent || 0,
     lastVisitDate: matched?.lastVisitDate || todayISO(),
+    searchTokens: buildGuestSearchTokens({
+      fullName: input.fullName.trim(),
+      phone: input.phone?.trim() || matched?.phone || '',
+      idNumber: input.idNumber?.trim() || matched?.idNumber || '',
+    }),
     createdAt: matched?.createdAt || now,
     updatedAt: now,
   };
@@ -792,6 +798,15 @@ export async function createBooking(
     payoutBatchId: null,
     status: initialStatus,
     note: payload.note?.trim() || '',
+    searchTokens: buildBookingSearchTokens({
+      bookingCode,
+      roomNumber: payload.room.roomNumber,
+      primaryGuestName: effectiveGuestName,
+      primaryGuestPhone: payload.guestPhone?.trim() || '',
+      primaryGuestIdNumber: payload.guestIdNumber?.trim() || '',
+      otaBookingRef: payload.source === 'ota' ? payload.otaBookingRef || '' : null,
+      occupants: [primaryOccupant],
+    }),
     lastActionSnapshot: null,
     createdAt: now,
     updatedAt: now,
@@ -1002,6 +1017,15 @@ export async function createGroupBooking(
       payoutBatchId: null,
       status: 'reserved',
       note: payload.note?.trim() || '',
+      searchTokens: buildBookingSearchTokens({
+        bookingCode: `${groupCode}-${item.room.roomNumber}`,
+        roomNumber: item.room.roomNumber,
+        primaryGuestName: payload.leaderName.trim(),
+        primaryGuestPhone: payload.leaderPhone.trim(),
+        primaryGuestIdNumber: '',
+        groupName: payload.groupName.trim() || `Đoàn ${payload.leaderName.trim()}`,
+        occupants: [primaryOccupant],
+      }),
       lastActionSnapshot: null,
       createdAt: now,
       updatedAt: now,
@@ -1718,6 +1742,16 @@ export async function updateBookingGeneralInfo(params: {
       otaBookingRef: otaBookingRef?.trim() || null,
       tags: cleanTags,
       note: cleanNote,
+      searchTokens: buildBookingSearchTokens({
+        bookingCode: b.bookingCode,
+        roomNumber: b.roomNumber,
+        primaryGuestName: cleanName,
+        primaryGuestPhone: cleanPhone,
+        primaryGuestIdNumber: b.primaryGuestIdNumber,
+        otaBookingRef: otaBookingRef?.trim() || null,
+        groupName: b.groupName,
+        occupants: nextOccupants,
+      }),
       updatedAt: now,
     });
   }
@@ -2151,6 +2185,16 @@ export async function saveBookingOccupants(
     primaryGuestPhone: primary?.phone || booking.primaryGuestPhone,
     primaryGuestIdNumber: primary?.idNumber || booking.primaryGuestIdNumber,
     ...flags,
+    searchTokens: buildBookingSearchTokens({
+      bookingCode: booking.bookingCode,
+      roomNumber: booking.roomNumber,
+      primaryGuestName: primary?.fullName || booking.primaryGuestName,
+      primaryGuestPhone: primary?.phone || booking.primaryGuestPhone,
+      primaryGuestIdNumber: primary?.idNumber || booking.primaryGuestIdNumber,
+      otaBookingRef: booking.otaBookingRef,
+      groupName: booking.groupName,
+      occupants,
+    }),
     updatedAt: new Date().toISOString(),
   });
 

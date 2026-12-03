@@ -7,6 +7,19 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.2] - 03/12/2026 (Milestone 2: Server-Side Cursor Pagination, Composite Indexes & `searchTokens` — Ready for Release Gate Review)
+
+### Added
+- `src/hooks/useFirestoreCursorPagination.ts` & `ServerCursorPaginationBar` (`src/components/PaginationBar.tsx`): hook phân trang cursor server-side (`limit(pageSize + 1)` + `startAfter`, RAM cache theo `filterHash + pageSize + page`, xử lý lỗi thiếu index).
+- `src/lib/searchTokens.ts` & `scripts/backfill_search_tokens.mjs`: tạo `8–24` token tìm kiếm không dấu cho `bookings` & `guests` (không dùng n-gram) và script backfill khóa an toàn 2 lớp (`--dry-run` mặc định, chỉ ghi Emulator khi `--target=emulator --confirm=true`).
+- `firestore.indexes.json`: bổ sung **12 Composite Indexes** mới (tổng **14 indexes**) cho `bookings`, `guests`, `transactions`.
+- `scripts/qa_m2_pagination_search_emulator.mjs` & `DATA_OPTIMIZATION/M2_RELEASE_GATE_REPORT.md`: kiểm thử tải lớn `10.962` bookings / `15.850` transactions / `5.580` guests trên Emulator (`101` cold-start reads, `21–31` reads/trang, `0đ` sai lệch dòng tiền, `0` lỗi console/page, `0px` tràn ngang mobile).
+
+### Changed
+- Chuyển đổi 6 danh sách dài sang **Server-Side Cursor Pagination**: `bookings`, `booking_groups`, `guests` (`BookingsAndGroupsView.tsx`), Sổ Quỹ Thu – Chi (`FinanceReportsView.tsx`), Lịch sử lô đối soát OTA (`OtaReconciliationView.tsx`), Nhật ký thao tác (`StaffAndAuditView.tsx`).
+- `src/context/PmsContext.tsx` & `src/components/BookingDetailModal.tsx`: bổ sung `loadTransactionsForBookings(bookingIds)` để bảo đảm đơn lịch sử mở từ tìm kiếm luôn nạp đủ 100% phiếu thu/chi.
+- `src/lib/pmsActions.ts`: tự động sinh `searchTokens` khi tạo/cập nhật `guests` và `bookings`.
+
 ## [2.2.2] - 03/12/2026 (Milestone 1: Tách Hot State, Calendar Sliding Window & Kiểm toán M0)
 
 ### Added

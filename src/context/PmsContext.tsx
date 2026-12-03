@@ -125,6 +125,7 @@ interface PmsContextValue {
   ensureFinanceHistoryLoaded: (force?: boolean, maxLimit?: number) => Promise<void>;
   ensureBookingsHistoryLoaded: (force?: boolean, maxLimit?: number) => Promise<void>;
   ensureAuditLogsLoaded: (force?: boolean) => Promise<void>;
+  loadTransactionsForBookings: (bookingIds: string[]) => Promise<void>;
   secondaryLoadingMap: {
     guests: boolean;
     groups: boolean;
@@ -1087,6 +1088,26 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
+  const loadTransactionsForBookings = useCallback(async (bookingIds: string[]) => {
+    const cleanIds = Array.from(new Set(bookingIds.filter(Boolean)));
+    if (cleanIds.length === 0) return;
+    const fetched: Transaction[] = [];
+    for (let i = 0; i < cleanIds.length; i += 10) {
+      const chunk = cleanIds.slice(i, i + 10);
+      const snap = await getDocs(
+        query(collection(db, 'transactions'), where('bookingId', 'in', chunk))
+      );
+      snap.forEach((d) => fetched.push(d.data() as Transaction));
+    }
+    if (fetched.length > 0) {
+      setHistoricalTransactions((prev) => {
+        const map = new Map(prev.map((t) => [t.id, t]));
+        for (const t of fetched) map.set(t.id, t);
+        return Array.from(map.values());
+      });
+    }
+  }, []);
+
   // Real-time financial enrichment: synchronize every booking's paidAmount, guestPaid, depositPaid, otaReceivableAmount, and balanceDue with active transactions
   const enrichedBookings = useMemo(() => {
     const txsByBookingId = new Map<string, Transaction[]>();
@@ -1236,6 +1257,7 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ensureFinanceHistoryLoaded,
     ensureBookingsHistoryLoaded,
     ensureAuditLogsLoaded,
+    loadTransactionsForBookings,
     secondaryLoadingMap,
     undoBanner,
     triggerUndoBanner,

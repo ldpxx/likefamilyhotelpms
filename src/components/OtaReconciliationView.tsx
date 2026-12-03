@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { doc, updateDoc } from 'firebase/firestore';
-import { AlertTriangle, Check, CheckCircle2, Landmark, PlusCircle } from 'lucide-react';
+import { collection, doc, orderBy, query, updateDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { useFirestoreCursorPagination } from '../hooks/useFirestoreCursorPagination';
+import { ServerCursorPaginationBar } from './PaginationBar';
+import { AlertTriangle, Check, CheckCircle2, Landmark, PlusCircle } from 'lucide-react';
 import { usePms } from '../context/PmsContext';
-import type { Booking, OtaAdjustment } from '../types/pms';
+import type { Booking, OtaAdjustment, OtaPayoutBatch } from '../types/pms';
 import {
   formatCurrency,
   formatDateVN,
@@ -242,7 +244,14 @@ export const OtaReconciliationView: React.FC<OtaReconciliationViewProps> = ({
 
   const unsettledPag = usePagination(unsettledBookings, channelFilter, 20);
   const otaAdjPag = usePagination(otaAdjustments, 'ota_adj', 20);
-  const otaBatchesPag = usePagination(otaBatches, 'ota_batches', 20);
+  const otaBatchesPag = useFirestoreCursorPagination<OtaPayoutBatch>({
+    enabled: true,
+    filterHash: `ota_batches|${otaBatches.length}`,
+    defaultPageSize: 20,
+    buildBaseQuery: () =>
+      query(collection(db, 'ota_payout_batches'), orderBy('createdAt', 'desc')),
+    mapDoc: (d) => d.data() as OtaPayoutBatch,
+  });
   const selectedExpectedTotal = selectedBookings.reduce(
     (s, b) => s + (getBookingFinancialSummary(b).otaPendingDebt || b.grossRoomTotal || 0),
     0
@@ -833,7 +842,7 @@ export const OtaReconciliationView: React.FC<OtaReconciliationViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F1EFEA]">
-                {otaBatchesPag.pageItems.map((batch) => (
+                {otaBatchesPag.items.map((batch) => (
                   <tr key={batch.id}>
                     <td className="px-3 py-2 font-mono-num font-medium text-[#1B5E4B]">
                       <span className="inline-flex items-center gap-1">
@@ -860,12 +869,16 @@ export const OtaReconciliationView: React.FC<OtaReconciliationViewProps> = ({
               </tbody>
             </table>
           </div>
-          <PaginationBar
+          <ServerCursorPaginationBar
             testId="ota-batches-pagination"
             page={otaBatchesPag.page}
             pageSize={otaBatchesPag.pageSize}
-            totalItems={otaBatchesPag.totalItems}
-            onPageChange={otaBatchesPag.setPage}
+            itemCount={otaBatchesPag.items.length}
+            hasMore={otaBatchesPag.hasMore}
+            loading={otaBatchesPag.loading}
+            onFirst={otaBatchesPag.goFirst}
+            onPrev={otaBatchesPag.goPrev}
+            onNext={otaBatchesPag.goNext}
             onPageSizeChange={otaBatchesPag.setPageSize}
           />
           </>

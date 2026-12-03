@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { doc, setDoc } from 'firebase/firestore';
+import { collection, doc, orderBy, query, setDoc, where } from 'firebase/firestore';
+import { db } from '../lib/firebase';
+import { useFirestoreCursorPagination } from '../hooks/useFirestoreCursorPagination';
+import { ServerCursorPaginationBar } from './PaginationBar';
 import {
   Bar,
   BarChart,
@@ -11,7 +14,6 @@ import {
 } from 'recharts';
 import { ArrowRightLeft, Download, Lock, Plus, RotateCcw, Search, Wallet } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { db } from '../lib/firebase';
 import { usePms } from '../context/PmsContext';
 import type { PaymentMethod, ShiftHandover, Transaction } from '../types/pms';
 import {
@@ -166,11 +168,30 @@ export const FinanceReportsView: React.FC = () => {
     });
   }, [transactions, fromDate, toDate, methodFilter]);
 
-  const cashbookPag = usePagination(
-    filteredTransactions,
-    `${fromDate}|${toDate}|${methodFilter}`,
-    20
-  );
+  const cashbookPag = useFirestoreCursorPagination<Transaction>({
+    enabled: subTab === 'cashbook',
+    filterHash: `${fromDate}|${toDate}|${methodFilter}`,
+    defaultPageSize: 30,
+    buildBaseQuery: () => {
+      const base = collection(db, 'transactions');
+      if (methodFilter !== 'all') {
+        return query(
+          base,
+          where('method', '==', methodFilter),
+          where('date', '>=', fromDate),
+          where('date', '<=', toDate),
+          orderBy('date', 'desc')
+        );
+      }
+      return query(
+        base,
+        where('date', '>=', fromDate),
+        where('date', '<=', toDate),
+        orderBy('date', 'desc')
+      );
+    },
+    mapDoc: (d) => d.data() as Transaction,
+  });
 
   const activeTxs = useMemo(
     () => filteredTransactions.filter((t) => t.status === 'active'),
@@ -1224,14 +1245,26 @@ export const FinanceReportsView: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F1EFEA]">
-                {cashbookPag.pageItems.length === 0 ? (
+                {cashbookPag.loading && cashbookPag.items.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-[#8A847C]">
+                      Đang tải sổ quỹ từ Firestore...
+                    </td>
+                  </tr>
+                ) : cashbookPag.error ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-6 text-center text-[#B91C1C]">
+                      {cashbookPag.error}
+                    </td>
+                  </tr>
+                ) : cashbookPag.items.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-4 py-8 text-center text-[#8A847C]">
                       Không có giao dịch thu chi nào trong kỳ đã chọn.
                     </td>
                   </tr>
                 ) : (
-                  cashbookPag.pageItems.map((tx) => (
+                  cashbookPag.items.map((tx) => (
                     <tr
                       key={tx.id}
                       className={tx.status === 'voided_by_undo' ? 'opacity-45 bg-[#FAF9F6]' : ''}
@@ -1344,12 +1377,16 @@ export const FinanceReportsView: React.FC = () => {
             </table>
           </div>
 
-          <PaginationBar
+          <ServerCursorPaginationBar
             testId="finance-cashbook-pagination"
             page={cashbookPag.page}
             pageSize={cashbookPag.pageSize}
-            totalItems={cashbookPag.totalItems}
-            onPageChange={cashbookPag.setPage}
+            itemCount={cashbookPag.items.length}
+            hasMore={cashbookPag.hasMore}
+            loading={cashbookPag.loading}
+            onFirst={cashbookPag.goFirst}
+            onPrev={cashbookPag.goPrev}
+            onNext={cashbookPag.goNext}
             onPageSizeChange={cashbookPag.setPageSize}
           />
         </div>

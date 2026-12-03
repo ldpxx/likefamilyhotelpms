@@ -201,6 +201,7 @@ export interface Guest {
   totalStays: number;
   totalSpent: number;
   lastVisitDate?: string;
+  searchTokens?: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -376,6 +377,7 @@ export interface Booking {
   otaChannel?: string | null;
   otaBookingRef?: string | null;
   tags?: string[];
+  searchTokens?: string[];
   roomId: string;
   roomNumber: string;
   floor: string;
