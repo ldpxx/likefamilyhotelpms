@@ -122,6 +122,10 @@ try {
 
   const printModal = dPage.locator('div.fixed.inset-0.z-50').last();
 
+  // Desktop: options content visible by default, mobile toggle hidden
+  const desktopOptionsVisible = await printModal.locator('[data-testid="printable-options-content"]').isVisible();
+  const desktopMobileToggleVisible = await printModal.locator('[data-testid="mobile-options-toggle"]').isVisible();
+
   // 1. Default = Tất cả phòng
   const allScopeTotalText = await printModal.locator('[data-testid="form-paper-grand-total"]').textContent();
   const allScopeTotal = parseVnd(allScopeTotalText);
@@ -156,7 +160,7 @@ try {
 
   await dCtx.close();
 
-  // Mobile 390x844 check
+  // Mobile 390x844 check (including PrintableFormModal collapsed/expanded UX)
   const mCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const mPage = await mCtx.newPage();
   mPage.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(`[M] ${m.text()}`); });
@@ -167,10 +171,54 @@ try {
   await mPage.locator('input[type="password"]').first().fill('OwnerEmu#2026');
   await mPage.locator('button[type="submit"]').first().click();
   await mPage.waitForSelector('header h1', { timeout: 20000 });
+
+  const menuBtn = mPage.locator('button[aria-label*="Menu"], button[aria-label*="menu"], header button').first();
+  await menuBtn.click();
+  await mPage.waitForTimeout(400);
+  await mPage.locator('button:visible').filter({ hasText: 'Đơn, Đoàn & ASM' }).first().click();
+  await mPage.waitForTimeout(800);
+  await mPage.locator('input[placeholder*="Tìm mã đơn"]').first().fill('LIK00848');
+  await mPage.waitForTimeout(900);
+  await mPage.locator('tr:has-text("LIK00848"), div.rounded-xl:has-text("LIK00848")').first().click();
+  await mPage.waitForTimeout(700);
+
+  await mPage.locator('[data-testid="booking-detail-header-menu-btn"]').click();
+  await mPage.waitForTimeout(300);
+  await mPage.locator('button:visible').filter({ hasText: /Phiếu thanh toán|Hóa đơn thanh toán/i }).first().click();
+  await mPage.waitForSelector('[data-testid="form-paper-grand-total"]', { timeout: 10000 });
+  await mPage.waitForTimeout(500);
+
+  const mPrintModal = mPage.locator('div.fixed.inset-0.z-50').last();
+  const mobileCollapsedByDefault = !(await mPrintModal.locator('[data-testid="printable-options-content"]').isVisible());
+  const mobileToggleTextCollapsed = (await mPrintModal.locator('[data-testid="mobile-options-toggle"]').textContent()) || '';
+  const mobilePreviewRatio = await mPrintModal.locator('[data-testid="printable-preview-pane"]').evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return Number((r.height / window.innerHeight).toFixed(3));
+  });
+  const mobileTabsHeight = await mPrintModal.locator('[data-testid="printable-form-tabs"]').evaluate((el) =>
+    Math.round(el.getBoundingClientRect().height)
+  );
   const mobileOverflowPx = await mPage.evaluate(() => Math.round(document.documentElement.scrollWidth - window.innerWidth));
+  await mPage.screenshot({ path: path.join(outDir, 'mobile_print_collapsed.png'), fullPage: false });
+
+  await mPrintModal.locator('[data-testid="mobile-options-toggle"]').click();
+  await mPage.waitForTimeout(300);
+  const mobileExpandedVisible = await mPrintModal.locator('[data-testid="printable-options-content"]').isVisible();
+  const mobileToggleTextExpanded = (await mPrintModal.locator('[data-testid="mobile-options-toggle"]').textContent()) || '';
+  const mobileExpandedHasSections =
+    (await mPrintModal.locator('[data-testid="printable-options-content"] >> text=Ngôn ngữ').count()) > 0 &&
+    (await mPrintModal.locator('[data-testid="printable-options-content"] >> text=Phạm vi').count()) > 0 &&
+    (await mPrintModal.locator('[data-testid="printable-options-content"] >> text=Hiển thị').count()) > 0;
+  await mPage.screenshot({ path: path.join(outDir, 'mobile_print_expanded.png'), fullPage: false });
+
+  await mPrintModal.locator('[data-testid="mobile-options-toggle"]').click();
+  await mPage.waitForTimeout(300);
+  const mobileCollapsedAgain = !(await mPrintModal.locator('[data-testid="printable-options-content"]').isVisible());
   await mCtx.close();
 
   const results = {
+    desktopOptionsVisible,
+    desktopMobileToggleVisible,
     groupRoomCount: lik848Rooms.length,
     expectedAllTotal,
     allScopeTotal,
@@ -182,6 +230,14 @@ try {
     twoRoomsShownCount,
     confirmTabHasScope,
     regTabHasScope,
+    mobileCollapsedByDefault,
+    mobileToggleTextCollapsed: mobileToggleTextCollapsed.trim(),
+    mobilePreviewRatio,
+    mobileTabsHeight,
+    mobileExpandedVisible,
+    mobileToggleTextExpanded: mobileToggleTextExpanded.trim(),
+    mobileExpandedHasSections,
+    mobileCollapsedAgain,
     mobileOverflowPx,
     consoleErrorsCount: consoleErrors.length,
     pageErrorsCount: pageErrors.length,
@@ -189,6 +245,7 @@ try {
   console.log('QA_PRINTABLE_GROUP_RESULTS:', JSON.stringify(results, null, 2));
 
   const failures = [];
+  if (!desktopOptionsVisible || desktopMobileToggleVisible) failures.push('Desktop options panel layout broken');
   if (lik848Rooms.length < 2) failures.push('LIK00848 group has < 2 rooms');
   if (allScopeTotal !== expectedAllTotal) failures.push(`All-room total mismatch: expected ${expectedAllTotal}, got ${allScopeTotal}`);
   if (allRoomsShownCount !== lik848Rooms.length) failures.push(`Expected ${lik848Rooms.length} room rows, got ${allRoomsShownCount}`);
@@ -197,6 +254,14 @@ try {
     failures.push(`2-room custom selection mismatch: expected ${expectedTwoTotal}, got ${twoScopeTotal} (${twoRoomsShownCount} rows)`);
   }
   if (!confirmTabHasScope || !regTabHasScope) failures.push('Scope selector missing on confirmation/registration tabs');
+  if (!mobileCollapsedByDefault) failures.push('Mobile options should be collapsed by default');
+  if (!mobileToggleTextCollapsed.includes('Hiện tùy chọn')) failures.push('Mobile collapsed button label mismatch');
+  if (mobilePreviewRatio < 0.72) failures.push(`Mobile preview height ratio too small: ${mobilePreviewRatio}`);
+  if (mobileTabsHeight > 44) failures.push(`Mobile tabs wrapped to multiple lines: ${mobileTabsHeight}px`);
+  if (!mobileExpandedVisible || !mobileExpandedHasSections || !mobileToggleTextExpanded.includes('Ẩn tùy chọn')) {
+    failures.push('Mobile expanded options drawer check failed');
+  }
+  if (!mobileCollapsedAgain) failures.push('Mobile options failed to collapse again');
   if (mobileOverflowPx > 0) failures.push(`Mobile overflow: ${mobileOverflowPx}px`);
   if (consoleErrors.length > 0 || pageErrors.length > 0) failures.push('Console or page errors detected');
 

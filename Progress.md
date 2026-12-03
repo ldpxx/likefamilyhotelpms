@@ -1,7 +1,7 @@
 # Like Family PMS — Sổ Tay Kỹ Thuật & Trạng Thái Dự Án (`Progress.md`)
 
 - **Phiên bản hiện tại:** `v2.2.2` (**ĐÃ GO-LIVE CHÍNH THỨC** trên `https://likefamilypms.web.app` — dọn sạch 100% dữ liệu mẫu `QA2M_*` & thu hồi tài khoản `qa_runner`, nhập hoàn chỉnh dữ liệu vận hành thực tế GoHost 2026 (`962` đơn, `91` đoàn, `663` khách, `841` giao dịch, `432` chỉ mục `room_occupancy` với **`0` xung đột trên `15/15` phòng**), bật khóa sổ lịch sử `accountingLockDate: '2026-10-31'`)
-- **Cập nhật lần cuối:** `2026-12-03 22:33 (UTC+7)`
+- **Cập nhật lần cuối:** `2026-12-03 22:45 (UTC+7)`
 - **Trạng thái tổng thể:** **HOÀN TẤT & ĐÃ PHÁT HÀNH PRODUCTION (`https://likefamilypms.web.app`)** toàn bộ lộ trình tối ưu dữ liệu **M0 → M4** (`main`: Server-Side Cursor Pagination, 14 Composite Indexes `READY`, `searchTokens` backfill `962` đơn / `580` khách, `monthly_summaries` `2026-01..2026-12`, Sao lưu 2 luồng & Safe Pruning)
 - **URL Production:** https://likefamilypms.web.app (Nhân viên: `/` | SuperAdmin gốc: `/superadmin`)
 - **Firebase Project ID:** `likefamilypms`
@@ -326,3 +326,8 @@ Hotel PMS/
     2. **Calendar Sliding Window + RAM Cache theo tháng ([TimelineCalendarView.tsx](./src/components/TimelineCalendarView.tsx)):** Truy vấn giới hạn 2 đầu trên `checkOut` (`>= startIso` & `<= endIso + 95d`) + lọc `checkIn <= endIso` bảo toàn 100% đơn dài hạn vắt tháng; giữ nguyên `occupancyService.ts` & `room_occupancy`.
     3. **Công cụ dọn logo thừa `form_templates` ([cleanup_form_templates_logo.mjs](./scripts/cleanup_form_templates_logo.mjs)).**
   - **Nghiệm thu Stress Test (`10.962` bookings, `15.850` transactions, `5.580` guests, `302` `guest_documents` trên Emulator):** [qa_m1_stress_test_emulator.mjs](./scripts/qa_m1_stress_test_emulator.mjs) đạt `ALL_M1_STRESS_TESTS_PASSED`: Firestore Reads khởi động giảm xuống còn **`101` reads** (`< 120` mục tiêu), Desktop `902 ms` / Mobile `853 ms`, kéo lịch 2024–2025 hiển thị đủ đơn vắt tháng, `0` lỗi console, `0px` overflow. Đã deploy Hosting lên `https://likefamilypms.web.app`.
+
+- **2026-12-03 (`v2.2.2` — Tối ưu giao diện Mobile `< 768px` cho Modal In Biểu Mẫu `PrintableFormModal.tsx`):**
+  - **Thu gọn / Mở rộng ngăn *Tùy chọn phiếu* trên Mobile (`< 768px`):** Mặc định thu gọn thành thanh tóm tắt `~46px` (`Tùy chọn phiếu · Ngôn ngữ · Phạm vi`) kèm nút **`Hiện tùy chọn ▴`** / **`Ẩn tùy chọn ▾`** và lớp nền bấm ngoài để thu gọn (`max-h-[55vh]` khi mở); màn hình `>= 768px` giữ nguyên cột phải cố định 2 cột.
+  - **Làm gọn thanh Tab & Hành động:** Gộp 3 tab loại biểu mẫu thành 1 hàng cuộn ngang (`flex-nowrap overflow-x-auto`, cao `42px`) và giữ hàng nút `Tải ảnh PNG`, `In / Lưu PDF`, `✕` gọn gàng phía trên để vùng Preview chiếm **`77.5%`** chiều cao màn hình `390×844` (`0px` tràn ngang).
+  - **Nghiệm thu:** Playwright trên Local Emulator ([qa_printable_group_emulator.mjs](./scripts/qa_printable_group_emulator.mjs)) cả Desktop `1440×900` & Mobile `390×844` (`ALL_PRINTABLE_GROUP_TESTS_PASSED`, `0` lỗi console, `0px` tràn ngang). Đã deploy Hosting lên `https://likefamilypms.web.app`.

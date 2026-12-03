@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { toPng } from 'html-to-image';
-import { CheckSquare, Download, Printer, Square, X } from 'lucide-react';
+import { CheckSquare, ChevronDown, ChevronUp, Download, Printer, SlidersHorizontal, Square, X } from 'lucide-react';
 import { usePms } from '../context/PmsContext';
 import type { Booking, FormTemplate, FormTemplateType, Transaction } from '../types/pms';
 import {
@@ -205,7 +205,7 @@ export const FormPaperPreview: React.FC<{
   const effectiveDailyRates = showDailyRatesOverride ?? Boolean(vf.dailyRates);
 
   return (
-    <div className="bg-white text-[#1C1B18] p-4 sm:p-8 border border-[#E5E2DC] rounded-xl max-w-[740px] mx-auto space-y-4 sm:space-y-5">
+    <div className="bg-white text-[#1C1B18] p-3 sm:p-8 border border-[#E5E2DC] rounded-xl w-full max-w-[740px] mx-auto space-y-4 sm:space-y-5">
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-[#E5E2DC]">
         <div className="flex items-center gap-3 min-w-0">
@@ -364,7 +364,7 @@ export const FormPaperPreview: React.FC<{
 
       {/* Daily Rates & Financial Breakdown (Per-Room Grouped) */}
       {(vf.dailyRates || vf.serviceBreakdown || vf.balanceDue !== false) && (
-        <div className="border border-[#E5E2DC] rounded-lg overflow-hidden">
+        <div className="border border-[#E5E2DC] rounded-lg overflow-x-auto">
           <table className="w-full text-[12px]">
             <thead className="bg-[#FAF9F6] border-b border-[#E5E2DC] text-[#57534E]">
               <tr>
@@ -576,7 +576,7 @@ export const FormPaperPreview: React.FC<{
 
       {/* VietQR & Signature Section */}
       <div className="flex flex-wrap items-end justify-between gap-4 pt-2">
-        <div className="flex-1 min-w-[240px] space-y-1.5 text-[11px] text-[#57534E]">
+        <div className="flex-1 min-w-0 sm:min-w-[240px] space-y-1.5 text-[11px] text-[#57534E]">
           {showVi && <p>{template.footerPolicyVi}</p>}
           {showEn && <p className="text-[#8A847C]">{template.footerPolicyEn}</p>}
           {vf.staffName !== false && (
@@ -601,7 +601,7 @@ export const FormPaperPreview: React.FC<{
       </div>
 
       {vf.signatureBox && (
-        <div className="grid grid-cols-2 gap-8 pt-6 text-center text-[12px]">
+        <div className="grid grid-cols-2 gap-4 sm:gap-8 pt-6 text-center text-[12px]">
           <div>
             <div className="font-medium">Chữ ký Khách hàng / Guest Signature</div>
             <div className="h-14 border-b border-dashed border-[#D0CBC2] mt-2" />
@@ -667,6 +667,7 @@ export const PrintableFormModal: React.FC<PrintableFormModalProps> = ({
   const [showPaymentHistory, setShowPaymentHistory] = useState(true);
   const [showDepositHold, setShowDepositHold] = useState(true);
   const [showDailyRatesOverride, setShowDailyRatesOverride] = useState<boolean>(false);
+  const [mobileOptionsOpen, setMobileOptionsOpen] = useState<boolean>(false);
 
   const selectedBookings = useMemo(() => {
     if (!isGroupMultiRoom || scopeMode === 'all') return siblingBookings;
@@ -739,12 +740,57 @@ export const PrintableFormModal: React.FC<PrintableFormModalProps> = ({
     }
   };
 
+  const languageLabel =
+    effectiveTemplate.language === 'vi'
+      ? 'Việt'
+      : effectiveTemplate.language === 'en'
+      ? 'Anh'
+      : 'Song ngữ';
+
+  const mobileOptionsSummary = isGroupMultiRoom
+    ? scopeMode === 'all'
+      ? `Tùy chọn phiếu · ${languageLabel} · Tất cả phòng (${siblingBookings.length})`
+      : `Tùy chọn phiếu · ${languageLabel} · Phòng lẻ (${selectedBookings.length}/${siblingBookings.length})`
+    : `Tùy chọn phiếu · ${languageLabel}`;
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
-      <div className="bg-[#F7F6F3] border border-[#E5E2DC] rounded-2xl w-full max-w-6xl max-h-[94vh] flex flex-col overflow-hidden shadow-xl">
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-1.5 sm:p-4 overflow-hidden">
+      <div className="bg-[#F7F6F3] border border-[#E5E2DC] rounded-xl sm:rounded-2xl w-full max-w-6xl h-[96vh] md:h-auto md:max-h-[94vh] flex flex-col overflow-hidden shadow-xl">
         {/* Top Bar */}
-        <div className="no-print px-4 sm:px-5 py-3 bg-white border-b border-[#E5E2DC] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
+        <div className="no-print px-2.5 py-2 md:px-5 md:py-3 bg-white border-b border-[#E5E2DC] flex flex-col md:flex-row md:items-center md:justify-between gap-1.5 md:gap-3 shrink-0">
+          <div className="flex items-center justify-end gap-1.5 w-full md:w-auto md:order-2">
+            <button
+              type="button"
+              onClick={handleDownloadPng}
+              disabled={exporting || !canExportOrPrint}
+              className="h-8 px-2.5 sm:px-3 rounded-lg bg-[#1B5E4B] hover:bg-[#144839] text-white text-[11.5px] sm:text-[12px] font-medium inline-flex items-center gap-1.5 shrink-0 disabled:opacity-40"
+            >
+              <Download className="w-3.5 h-3.5" strokeWidth={1.5} />
+              {exporting ? 'Đang xuất...' : 'Tải ảnh PNG'}
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              disabled={!canExportOrPrint}
+              className="h-8 px-2.5 sm:px-3 rounded-lg border border-[#E5E2DC] bg-white hover:bg-[#F7F6F3] text-[#1C1B18] text-[11.5px] sm:text-[12px] font-medium inline-flex items-center gap-1.5 shrink-0 disabled:opacity-40"
+            >
+              <Printer className="w-3.5 h-3.5" strokeWidth={1.5} />
+              In / Lưu PDF
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Đóng"
+              className="w-8 h-8 rounded-lg hover:bg-[#F1EFEA] flex items-center justify-center text-[#57534E] shrink-0"
+            >
+              <X className="w-4 h-4" strokeWidth={1.5} />
+            </button>
+          </div>
+
+          <div
+            data-testid="printable-form-tabs"
+            className="flex flex-nowrap items-center gap-1.5 overflow-x-auto w-full md:w-auto md:order-1 pb-0.5 md:pb-0"
+          >
             {(
               [
                 ['booking_confirmation', 'Xác nhận đặt phòng'],
@@ -756,7 +802,7 @@ export const PrintableFormModal: React.FC<PrintableFormModalProps> = ({
                 key={id}
                 type="button"
                 onClick={() => setFormType(id)}
-                className={`h-8 px-3 rounded-lg text-[12px] font-medium transition-colors ${
+                className={`h-7 md:h-8 px-2.5 md:px-3 rounded-lg text-[11.5px] md:text-[12px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                   formType === id
                     ? 'bg-[#1B5E4B] text-white'
                     : 'bg-[#F1EFEA] text-[#57534E] hover:text-[#1C1B18]'
@@ -766,40 +812,14 @@ export const PrintableFormModal: React.FC<PrintableFormModalProps> = ({
               </button>
             ))}
           </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleDownloadPng}
-              disabled={exporting || !canExportOrPrint}
-              className="h-8 px-3 rounded-lg bg-[#1B5E4B] hover:bg-[#144839] text-white text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-40"
-            >
-              <Download className="w-3.5 h-3.5" strokeWidth={1.5} />
-              {exporting ? 'Đang xuất...' : 'Tải ảnh PNG'}
-            </button>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              disabled={!canExportOrPrint}
-              className="h-8 px-3 rounded-lg border border-[#E5E2DC] bg-white hover:bg-[#F7F6F3] text-[#1C1B18] text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-40"
-            >
-              <Printer className="w-3.5 h-3.5" strokeWidth={1.5} />
-              In / Lưu PDF
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Đóng"
-              className="w-8 h-8 rounded-lg hover:bg-[#F1EFEA] flex items-center justify-center text-[#57534E]"
-            >
-              <X className="w-4 h-4" strokeWidth={1.5} />
-            </button>
-          </div>
         </div>
 
-        {/* Body: Left Preview + Right Options Sidebar */}
-        <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
-          <div className="p-4 sm:p-6 overflow-y-auto flex-1">
+        {/* Body: Left Preview + Right/Bottom Options Sidebar */}
+        <div className="relative flex-1 flex flex-col md:flex-row overflow-hidden min-h-0">
+          <div
+            data-testid="printable-preview-pane"
+            className="p-2.5 sm:p-5 md:p-6 overflow-y-auto overflow-x-hidden flex-1 min-h-0"
+          >
             {selectedBookings.length === 0 ? (
               <div className="max-w-[520px] mx-auto mt-12 p-6 bg-white border border-[#E5E2DC] rounded-xl text-center text-[13px] text-[#B45309]">
                 Chọn ít nhất một phòng để in hoặc tải phiếu.
@@ -829,9 +849,57 @@ export const PrintableFormModal: React.FC<PrintableFormModalProps> = ({
             )}
           </div>
 
-          {/* Right Options Column: Tùy chọn phiếu */}
-          <aside className="no-print w-full lg:w-[300px] shrink-0 bg-white border-t lg:border-t-0 lg:border-l border-[#E5E2DC] p-4 space-y-4 overflow-y-auto">
-            <div className="text-[13px] font-semibold text-[#1C1B18]">Tùy chọn phiếu</div>
+          {/* Mobile Backdrop when options drawer is open */}
+          {mobileOptionsOpen && (
+            <div
+              data-testid="mobile-options-backdrop"
+              onClick={() => setMobileOptionsOpen(false)}
+              className="no-print md:hidden absolute inset-0 z-10 bg-black/25"
+            />
+          )}
+
+          {/* Right/Bottom Options Column: Tùy chọn phiếu */}
+          <aside
+            data-testid="printable-options-panel"
+            className="no-print relative z-20 w-full md:w-[280px] lg:w-[300px] shrink-0 bg-white border-t md:border-t-0 md:border-l border-[#E5E2DC] flex flex-col"
+          >
+            {/* Mobile Collapsible Summary Header (< 768px) */}
+            <div
+              className={`md:hidden h-[46px] px-3 flex items-center justify-between gap-2 shrink-0 bg-white ${
+                mobileOptionsOpen ? 'border-b border-[#F1EFEA]' : ''
+              }`}
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#1B5E4B] shrink-0" />
+                <span className="text-[12px] font-medium text-[#1C1B18] truncate">
+                  {mobileOptionsSummary}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="mobile-options-toggle"
+                onClick={() => setMobileOptionsOpen((prev) => !prev)}
+                className="h-7 px-2.5 rounded-lg bg-[#E8F2EE] text-[#0F5132] text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0"
+              >
+                <span>{mobileOptionsOpen ? 'Ẩn tùy chọn' : 'Hiện tùy chọn'}</span>
+                {mobileOptionsOpen ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+
+            {/* Options Content (collapsible on mobile, always visible on >= 768px) */}
+            <div
+              data-testid="printable-options-content"
+              className={`${
+                mobileOptionsOpen ? 'block max-h-[55vh]' : 'hidden'
+              } md:block md:max-h-none p-3.5 md:p-4 space-y-4 overflow-y-auto`}
+            >
+              <div className="hidden md:block text-[13px] font-semibold text-[#1C1B18]">
+                Tùy chọn phiếu
+              </div>
 
             {/* Ngôn ngữ */}
             <div className="space-y-1.5">
@@ -989,6 +1057,7 @@ export const PrintableFormModal: React.FC<PrintableFormModalProps> = ({
                 />
                 <span>Hiển thị cọc tài sản</span>
               </label>
+            </div>
             </div>
           </aside>
         </div>

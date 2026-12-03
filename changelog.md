@@ -7,6 +7,14 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.2] - 03/12/2026 (Tối ưu Mobile `< 768px` cho Modal In Biểu Mẫu `PrintableFormModal.tsx`)
+
+### Changed
+- `src/components/PrintableFormModal.tsx`:
+  - Trên `< 768px`, mặc định thu gọn **Tùy chọn phiếu** thành thanh tóm tắt `46px` (`Tùy chọn phiếu · Ngôn ngữ · Phạm vi`) kèm nút **`Hiện tùy chọn ▴`** / **`Ẩn tùy chọn ▾`** và backdrop bấm ngoài (`max-h-[55vh]` khi mở); trên `>= 768px` giữ nguyên bố cục 2 cột.
+  - Gộp 3 tab biểu mẫu thành 1 hàng cuộn ngang (`flex-nowrap overflow-x-auto`, `42px`) và làm gọn hàng nút hành động để khung Preview chiếm **`77.5%`** chiều cao màn hình `390×844` với `0px` tràn ngang.
+- `scripts/qa_printable_group_emulator.mjs`: bổ sung kiểm thử Mobile collapsed/expanded & tỷ lệ chiều cao Preview trên Emulator (`ALL_PRINTABLE_GROUP_TESTS_PASSED`, `0` lỗi console, `0px` tràn ngang).
+
 ## [2.2.2] - 03/12/2026 (Nâng cấp In biểu mẫu `PrintableFormModal.tsx` cho Đơn khách đoàn nhiều phòng)
 
 ### Added
