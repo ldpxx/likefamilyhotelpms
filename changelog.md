@@ -7,6 +7,19 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.2] - 03/12/2026 (Milestone 1: Tách Hot State, Calendar Sliding Window & Kiểm toán M0)
+
+### Added
+- `DATA_OPTIMIZATION/M0_AUDIT/` (`01_CURRENT_ARCHITECTURE.md` → `15_GROWTH_PROJECTION.md`): Bộ 15 báo cáo kiểm toán toàn diện kiến trúc dữ liệu, truy vấn Firestore, kích thước document, thiết kế `searchTokens`, kiến trúc Backup/Media Archive (`isPruned`, `backupBatchId`), đánh giá Capacitor Android WebView cache và dự báo 1–3–5 năm.
+- `scripts/backup_full_production.mjs` & `scripts/restore_from_snapshot.mjs`: sao lưu toàn vẹn Production `likefamilypms` (`3.057` docs) kèm `manifest.json` SHA-256 và script khôi phục khóa an toàn 2 lớp.
+- `scripts/seed_load_test_emulator.mjs` & `scripts/qa_m1_stress_test_emulator.mjs`: dựng môi trường stress test `10.962` bookings, `15.850` transactions, `5.580` guests trên Local Emulator.
+- `scripts/cleanup_form_templates_logo.mjs`: công cụ dọn `logoBase64` (`270.4 KB`) dư thừa trong `form_templates`.
+
+### Changed
+- **Hot State (`src/context/PmsContext.tsx`):** Chỉ lắng nghe `onSnapshot` khởi động cho dữ liệu vận hành nóng (`bookings` 7 ngày + `in_house/reserved`, `transactions` 14 ngày, `rooms`, `room_types`, `hotel_config`, `customer_groups`, `staff_users`, `room_maintenances` đang mở, `shift_handovers` 15 bản mới nhất) — giảm Firestore Reads khởi động xuống **`101` reads** trên tập `10.962` bookings.
+- **On-Demand Loaders:** Tải theo nhu cầu cho `guests`, `booking_groups`, `ota_payout_batches`, `ota_adjustments`, `post_checkout_adjustments`, `audit_logs` và lịch sử `bookings`/`transactions` khi mở tab tương ứng hoặc xuất Full Backup.
+- **Calendar Sliding Window + RAM Cache theo tháng (`src/components/TimelineCalendarView.tsx`):** Truy vấn cửa sổ `[startIso, endIso + 95d]` trên `checkOut` + lọc `checkIn <= endIso` trên client, bảo toàn 100% đơn dài hạn vắt tháng và giữ nguyên `room_occupancy`.
+
 ## [2.2.2] - 30/11/2026 (Nâng cấp 4 Chế độ Giá Phòng Hai Chiều & Đối chiếu Hoàn tiền thừa trong `EditBookingDatesModal.tsx`)
 
 ### Added
