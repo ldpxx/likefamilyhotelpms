@@ -69,7 +69,14 @@ service cloud.firestore {
         !('accountingLockDate' in get(/databases/$(database)/documents/hotel_config/main).data) ||
         get(/databases/$(database)/documents/hotel_config/main).data.accountingLockDate == null ||
         get(/databases/$(database)/documents/hotel_config/main).data.accountingLockDate == '' ||
-        (txDate is string && txDate > get(/databases/$(database)/documents/hotel_config/main).data.accountingLockDate);
+        (txDate is string && txDate > get(/databases/$(database)/documents/hotel_config/main).data.accountingLockDate) ||
+        (
+          isOwnerOrSuperAdmin() &&
+          txDate is string &&
+          txDate.size() >= 7 &&
+          exists(/databases/$(database)/documents/monthly_summaries/$(txDate[0:7])) &&
+          get(/databases/$(database)/documents/monthly_summaries/$(txDate[0:7])).data.isLocked == false
+        );
     }
 
     // Single Root SuperAdmin bootstrap sentinel
@@ -94,6 +101,14 @@ service cloud.firestore {
         request.resource.data.hotelLogoBase64 == null ||
         (request.resource.data.hotelLogoBase64 is string &&
           request.resource.data.hotelLogoBase64.size() < 150000);
+    }
+
+    match /hotel_config/recurring_expenses {
+      allow read: if isActiveStaff();
+      allow create, update: if isOwnerOrSuperAdmin() &&
+        request.resource.data.keys().hasOnly(['items', 'updatedAt', 'updatedBy']) &&
+        request.resource.data.items is list;
+      allow delete: if false;
     }
 
     // Bug #3: Hotel & VietQR global config — SuperAdmin full write; Owner may update accountingLockDate, bookingSources, otaChannels, hourlyCleaningBufferMinutes, configMigrationVersion, hotelLogoBase64

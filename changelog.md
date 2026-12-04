@@ -7,6 +7,14 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.6] - 05/12/2026 (CRUD Chi phí định kỳ & Mở khóa sổ tạm thời Admin Override — Đã deploy Production)
+
+### Added
+- `src/components/ReportsSuiteView.tsx`, `src/components/FinanceSuiteView.tsx`, `src/lib/monthlySummaries.ts`, `src/lib/pmsActions.ts`, `firestore.rules`: bổ sung cơ chế **Mở khóa sổ tạm thời (`tempUnlockMonthlySummary` / `relockMonthlySummary`)** cho Chủ khách sạn trên `Báo cáo → Báo cáo tháng` (`Mở khóa` kèm lý do + `audit_logs`, thanh nhắc ở `Báo cáo tháng` & `Tài chính → Chi phí`, `Khóa sổ lại` tự động đối soát đơn tháng), giữ nguyên chặn cứng đối với Lễ tân/nhân viên thường và `{ merge: true }` trong `applyMonthlySummaryDelta`.
+- `scripts/qa_temp_unlock_period.mjs`: Playwright Emulator QA đạt `TEMP_UNLOCK_PERIOD_QA_PASSED`.
+- `src/components/FinanceSuiteView.tsx` & `firestore.rules`: nâng cấp tab **`Tài chính → Chi phí định kỳ`** hỗ trợ Thêm / Sửa / Xóa danh mục chi phí cố định hàng tháng lưu tập trung trong 1 document `hotel_config/recurring_expenses` (`1` Read khi mở tab, `1` Write mỗi thao tác), hiển thị `Tổng định kỳ: .../tháng`, ngày nhắc hạn (1–31), và badge **`Đã tạo kỳ MM/YYYY`** chống tạo trùng phiếu chi.
+- `scripts/qa_recurring_expenses_crud.mjs`: Playwright Emulator QA (Desktop `1440×900` & Mobile `390×844`) đạt `RECURRING_EXPENSES_CRUD_QA_PASSED`.
+
 ## [2.2.5] - 05/12/2026 (Sửa lỗi tự đóng Modal "Bộ lọc & Tuỳ chọn hiển thị" Mobile Calendar, Deploy Web & APK)
 
 ### Fixed

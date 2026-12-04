@@ -8,10 +8,12 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Download, Eye, Plus, RotateCcw, Search } from 'lucide-react';
+import { Download, Eye, Pencil, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { collection, doc, getDoc, getDocs, query, setDoc, where } from 'firebase/firestore';
 import * as XLSX from 'xlsx';
 import { usePms } from '../context/PmsContext';
-import type { Booking, PaymentMethod, Transaction } from '../types/pms';
+import { db } from '../lib/firebase';
+import type { Booking, MonthlySummary, PaymentMethod, Transaction } from '../types/pms';
 import {
   addDays,
   calculateBookingPaymentSummaryWithFallback,
@@ -26,6 +28,13 @@ import {
 import { recordTransaction } from '../lib/pmsActions';
 import { DateInputVN } from './DateInputVN';
 import { PaginationBar, usePagination } from './PaginationBar';
+import {
+  APP_INPUT_CLASS,
+  APP_SELECT_CLASS,
+  AppModal,
+  ConfirmDialog,
+  CurrencyInput,
+} from './AppDialogs';
 
 export type FinanceSubTab =
   | 'overview'
@@ -52,13 +61,23 @@ interface RecurringExpenseItem {
   category: string;
   amount: number;
   method: PaymentMethod;
+  dueDay?: number;
 }
 
+const RECURRING_BASE_CATEGORIES = [
+  'Mặt bằng / Thuê nhà',
+  'Điện / Nước / Internet',
+  'Phần mềm / Vận hành',
+  'Lương nhân sự',
+  'Vệ sinh / Rác',
+  'Khác',
+];
+
 const DEFAULT_RECURRING_EXPENSES: RecurringExpenseItem[] = [
-  { id: 'rec_rent', name: 'Thuê mặt bằng khách sạn', category: 'Mặt bằng / Thuê nhà', amount: 25000000, method: 'bank_transfer' },
-  { id: 'rec_net', name: 'Internet & Truyền hình cáp', category: 'Điện / Nước / Internet', amount: 850000, method: 'bank_transfer' },
-  { id: 'rec_pms', name: 'Phần mềm & Hóa đơn điện tử', category: 'Phần mềm / Vận hành', amount: 500000, method: 'bank_transfer' },
-  { id: 'rec_salary', name: 'Lương cơ bản nhân sự', category: 'Lương nhân sự', amount: 18000000, method: 'bank_transfer' },
+  { id: 'rec_rent', name: 'Thuê mặt bằng khách sạn', category: 'Mặt bằng / Thuê nhà', amount: 25000000, method: 'bank_transfer', dueDay: 5 },
+  { id: 'rec_net', name: 'Internet & Truyền hình cáp', category: 'Điện / Nước / Internet', amount: 850000, method: 'bank_transfer', dueDay: 10 },
+  { id: 'rec_pms', name: 'Phần mềm & Hóa đơn điện tử', category: 'Phần mềm / Vận hành', amount: 500000, method: 'bank_transfer', dueDay: 15 },
+  { id: 'rec_salary', name: 'Lương cơ bản nhân sự', category: 'Lương nhân sự', amount: 18000000, method: 'bank_transfer', dueDay: 5 },
 ];
 
 interface FinanceSuiteViewProps {
@@ -78,6 +97,7 @@ export const FinanceSuiteView: React.FC<FinanceSuiteViewProps> = ({
     otaBatches,
     hotelConfig,
     actor,
+    isAdmin,
     notify,
     ensureBookingsHistoryLoaded,
     ensureFinanceHistoryLoaded,
@@ -113,11 +133,102 @@ export const FinanceSuiteView: React.FC<FinanceSuiteViewProps> = ({
   const [expCatFilter, setExpCatFilter] = useState('all');
   const [busy, setBusy] = useState(false);
 
-  // Recurring & E-invoice local states
-  const [recurringItems] = useState<RecurringExpenseItem[]>(DEFAULT_RECURRING_EXPENSES);
+  // Recurring & E-invoice states (1-doc Firestore storage at hotel_config/recurring_expenses)
+  const [recurringItems, setRecurringItems] = useState<RecurringExpenseItem[]>(DEFAULT_RECURRING_EXPENSES);
+  const [recurringLoaded, setRecurringLoaded] = useState(false);
+  const [recurringLoading, setRecurringLoading] = useState(false);
+  const [recurringSaving, setRecurringSaving] = useState(false);
+  const [recurringModalOpen, setRecurringModalOpen] = useState(false);
+  const [editingRecurringId, setEditingRecurringId] = useState<string | null>(null);
+  const [recFormName, setRecFormName] = useState('');
+  const [recFormCategory, setRecFormCategory] = useState(RECURRING_BASE_CATEGORIES[0]);
+  const [recFormAmount, setRecFormAmount] = useState(0);
+  const [recFormMethod, setRecFormMethod] = useState<PaymentMethod>('bank_transfer');
+  const [recFormDueDay, setRecFormDueDay] = useState('');
+  const [deletingRecurringItem, setDeletingRecurringItem] = useState<RecurringExpenseItem | null>(null);
+  const [tempUnlockedMonths, setTempUnlockedMonths] = useState<MonthlySummary[]>([]);
   const [eInvoiceOverrides, setEInvoiceOverrides] = useState<
     Record<string, { status: 'not_issued' | 'issued' | 'sent'; invoiceNo: string; taxId: string }>
   >({});
+
+  useEffect(() => {
+    if (activeTab !== 'expenses') return;
+    let cancelled = false;
+    const loadTempUnlocked = async () => {
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'monthly_summaries'), where('tempUnlocked', '==', true))
+        );
+        if (cancelled) return;
+        setTempUnlockedMonths(
+          snap.docs
+            .map((d) => d.data() as MonthlySummary)
+            .filter((m) => m.isLocked === false)
+        );
+      } catch {
+        // Non-blocking
+      }
+    };
+    void loadTempUnlocked();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (activeTab !== 'recurring' || recurringLoaded) return;
+    let cancelled = false;
+    const loadRecurring = async () => {
+      setRecurringLoading(true);
+      try {
+        const ref = doc(db, 'hotel_config', 'recurring_expenses');
+        const snap = await getDoc(ref);
+        if (cancelled) return;
+        if (snap.exists() && Array.isArray(snap.data()?.items)) {
+          setRecurringItems(snap.data().items as RecurringExpenseItem[]);
+        } else {
+          setRecurringItems(DEFAULT_RECURRING_EXPENSES);
+          try {
+            await setDoc(
+              ref,
+              {
+                items: DEFAULT_RECURRING_EXPENSES,
+                updatedAt: new Date().toISOString(),
+                updatedBy: actor || 'system',
+              },
+              { merge: true }
+            );
+          } catch {
+            // Non-owner views defaults without failing
+          }
+        }
+        setRecurringLoaded(true);
+      } catch (err) {
+        if (!cancelled) {
+          notify(err instanceof Error ? err.message : 'Không tải được danh mục chi phí định kỳ', 'error');
+        }
+      } finally {
+        if (!cancelled) setRecurringLoading(false);
+      }
+    };
+    void loadRecurring();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, recurringLoaded, actor, notify]);
+
+  const recurringCategoryOptions = useMemo(() => {
+    const set = new Set<string>([...RECURRING_BASE_CATEGORIES, ...hotelConfig.expenseCategories]);
+    return Array.from(set);
+  }, [hotelConfig.expenseCategories]);
+
+  const totalRecurringMonthly = useMemo(
+    () => recurringItems.reduce((sum, item) => sum + (Number(item.amount) || 0), 0),
+    [recurringItems]
+  );
+
+  const currentYm = todayISO().slice(0, 7);
+  const currentMonthBadge = `${currentYm.slice(5, 7)}/${currentYm.slice(0, 4)}`;
 
   const dedupedTxs = useMemo(() => deduplicateTransactions(transactions), [transactions]);
   const bookingMap = useMemo(() => {
@@ -351,10 +462,27 @@ export const FinanceSuiteView: React.FC<FinanceSuiteViewProps> = ({
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [dedupedTxs, fromDate, toDate, expCatFilter]);
 
+  const expMonth = expDate.slice(0, 7);
+  const isExpDateLockedByConfig = Boolean(
+    hotelConfig.accountingLockDate && expDate <= hotelConfig.accountingLockDate
+  );
+  const isExpMonthTempUnlocked =
+    isAdmin && tempUnlockedMonths.some((m) => m.month === expMonth && m.isLocked === false);
+
   const handleAddExpense = async (e: React.FormEvent) => {
     e.preventDefault();
     if (expAmount <= 0) {
       notify('Vui lòng nhập số tiền chi > 0', 'warning');
+      return;
+    }
+    if (isExpDateLockedByConfig && !isExpMonthTempUnlocked) {
+      const mmYyyy = `${expMonth.slice(5, 7)}/${expMonth.slice(0, 4)}`;
+      notify(
+        isAdmin
+          ? `Tháng ${mmYyyy} đang khóa sổ. Bạn có thể ghi nhận vào ngày hôm nay (kèm ghi chú bổ sung cho tháng ${mmYyyy}) hoặc sang Báo cáo tháng để mở khóa tạm thời kỳ này.`
+          : `Kỳ kế toán tháng ${mmYyyy} đã khóa sổ, không thể thêm phiếu chi.`,
+        'error'
+      );
       return;
     }
     setBusy(true);
@@ -369,6 +497,7 @@ export const FinanceSuiteView: React.FC<FinanceSuiteViewProps> = ({
         note: expNote,
         actor,
         accountingLockDate: hotelConfig.accountingLockDate,
+        allowUnlockedOverride: isExpDateLockedByConfig && isExpMonthTempUnlocked,
       });
       setExpAmount(0);
       setExpNote('');
@@ -380,7 +509,117 @@ export const FinanceSuiteView: React.FC<FinanceSuiteViewProps> = ({
     }
   };
 
+  const saveRecurringItems = async (nextItems: RecurringExpenseItem[], successMessage: string) => {
+    setRecurringSaving(true);
+    try {
+      await setDoc(
+        doc(db, 'hotel_config', 'recurring_expenses'),
+        {
+          items: nextItems,
+          updatedAt: new Date().toISOString(),
+          updatedBy: actor || 'owner',
+        },
+        { merge: true }
+      );
+      setRecurringItems(nextItems);
+      setRecurringLoaded(true);
+      notify(successMessage);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Lỗi lưu danh mục chi phí định kỳ', 'error');
+      throw err;
+    } finally {
+      setRecurringSaving(false);
+    }
+  };
+
+  const openAddRecurringModal = () => {
+    setEditingRecurringId(null);
+    setRecFormName('');
+    setRecFormCategory(recurringCategoryOptions[0] || 'Mặt bằng / Thuê nhà');
+    setRecFormAmount(0);
+    setRecFormMethod('bank_transfer');
+    setRecFormDueDay('');
+    setRecurringModalOpen(true);
+  };
+
+  const openEditRecurringModal = (item: RecurringExpenseItem) => {
+    setEditingRecurringId(item.id);
+    setRecFormName(item.name);
+    setRecFormCategory(item.category);
+    setRecFormAmount(item.amount);
+    setRecFormMethod(item.method);
+    setRecFormDueDay(item.dueDay ? String(item.dueDay) : '');
+    setRecurringModalOpen(true);
+  };
+
+  const handleSubmitRecurringModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = recFormName.trim();
+    if (!cleanName) {
+      notify('Vui lòng nhập tên khoản chi định kỳ', 'error');
+      return;
+    }
+    if (!recFormAmount || recFormAmount <= 0) {
+      notify('Số tiền định kỳ phải lớn hơn 0đ', 'error');
+      return;
+    }
+    const parsedDue = recFormDueDay.trim() ? Number(recFormDueDay.trim()) : undefined;
+    if (parsedDue !== undefined && (!Number.isInteger(parsedDue) || parsedDue < 1 || parsedDue > 31)) {
+      notify('Ngày nhắc hạn hàng tháng phải từ 1 đến 31', 'error');
+      return;
+    }
+    const nextEntry: RecurringExpenseItem = {
+      id: editingRecurringId || `rec_${Date.now()}`,
+      name: cleanName,
+      category: recFormCategory,
+      amount: recFormAmount,
+      method: recFormMethod,
+      ...(parsedDue !== undefined ? { dueDay: parsedDue } : {}),
+    };
+    const nextItems = editingRecurringId
+      ? recurringItems.map((it) => (it.id === editingRecurringId ? nextEntry : it))
+      : [...recurringItems, nextEntry];
+
+    await saveRecurringItems(
+      nextItems,
+      editingRecurringId ? `Đã cập nhật: ${cleanName}` : `Đã thêm chi phí định kỳ: ${cleanName}`
+    );
+    setRecurringModalOpen(false);
+  };
+
+  const handleConfirmDeleteRecurring = async () => {
+    if (!deletingRecurringItem) return;
+    const target = deletingRecurringItem;
+    const nextItems = recurringItems.filter((it) => it.id !== target.id);
+    await saveRecurringItems(nextItems, `Đã xóa khỏi danh mục định kỳ: ${target.name}`);
+    setDeletingRecurringItem(null);
+  };
+
+  const reversedTxIds = useMemo(() => {
+    const s = new Set<string>();
+    for (const t of dedupedTxs) {
+      if (t.type === 'reversal' && t.reversalOfTxId) s.add(t.reversalOfTxId);
+    }
+    return s;
+  }, [dedupedTxs]);
+
+  const isRecurringCreatedThisMonth = (item: RecurringExpenseItem) => {
+    const marker = `Chi định kỳ tháng ${currentYm}: ${item.name}`;
+    return dedupedTxs.some(
+      (t) =>
+        t.type === 'expense' &&
+        t.direction === 'out' &&
+        !reversedTxIds.has(t.id) &&
+        t.date.startsWith(currentYm) &&
+        (t.note || '').includes(marker)
+    );
+  };
+
   const handleQuickCreateRecurring = async (item: RecurringExpenseItem) => {
+    if (isRecurringCreatedThisMonth(item)) {
+      notify(`Khoản "${item.name}" đã được tạo phiếu chi trong kỳ ${currentMonthBadge}`, 'error');
+      return;
+    }
     setBusy(true);
     try {
       await recordTransaction({
@@ -390,7 +629,7 @@ export const FinanceSuiteView: React.FC<FinanceSuiteViewProps> = ({
         amount: item.amount,
         method: item.method,
         date: todayISO(),
-        note: `Chi định kỳ tháng ${todayISO().slice(0, 7)}: ${item.name}`,
+        note: `Chi định kỳ tháng ${currentYm}: ${item.name}`,
         actor,
         accountingLockDate: hotelConfig.accountingLockDate,
       });
@@ -840,6 +1079,21 @@ export const FinanceSuiteView: React.FC<FinanceSuiteViewProps> = ({
       {/* 5. CHI PHÍ */}
       {activeTab === 'expenses' && (
         <div className="space-y-4">
+          {tempUnlockedMonths.length > 0 && (
+            <div
+              data-testid="expenses-temp-unlock-banner"
+              className="px-4 py-2.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] text-[12px]"
+            >
+              Kỳ{' '}
+              <strong>
+                {tempUnlockedMonths
+                  .map((m) => `${m.month.slice(5, 7)}/${m.month.slice(0, 4)}`)
+                  .join(', ')}
+              </strong>{' '}
+              đang mở khóa tạm thời để bổ sung chứng từ — Bấm <strong>Khóa sổ lại</strong> tại Báo
+              cáo tháng sau khi hoàn tất.
+            </div>
+          )}
           <form onSubmit={(e) => void handleAddExpense(e)} className="bg-white border border-[#E5E2DC] rounded-xl p-4 space-y-3">
             <div className="text-[13px] font-semibold text-[#1C1B18]">Tạo phiếu chi vận hành</div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
@@ -936,36 +1190,220 @@ export const FinanceSuiteView: React.FC<FinanceSuiteViewProps> = ({
       {/* 6. CHI PHÍ ĐỊNH KỲ */}
       {activeTab === 'recurring' && (
         <div className="bg-white border border-[#E5E2DC] rounded-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-[#E5E2DC] text-[13px] font-semibold text-[#1C1B18]">
-            Danh mục Chi phí cố định hàng tháng
-          </div>
-          <div className="divide-y divide-[#F1EFEA]">
-            {recurringItems.map((item) => (
-              <div key={item.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-[13px] font-semibold text-[#1C1B18]">{item.name}</div>
-                  <div className="text-[11px] text-[#8A847C]">
-                    {item.category} • {getPaymentMethodLabel(item.method)}
-                  </div>
-                </div>
-                <div className="flex items-center gap-3">
-                  <span className="font-mono-num font-semibold text-[#B91C1C]">
-                    {formatCurrency(item.amount)}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleQuickCreateRecurring(item)}
-                    className="h-8 px-3 rounded-lg bg-[#0F5132] text-white text-[11px] font-semibold disabled:opacity-40"
-                  >
-                    Tạo phiếu chi kỳ này
-                  </button>
-                </div>
+          <div className="px-4 py-3 border-b border-[#E5E2DC] flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-[13px] font-semibold text-[#1C1B18]">
+                Danh mục Chi phí cố định hàng tháng
               </div>
-            ))}
+              <div className="text-[11px] text-[#8A847C]">
+                {recurringLoading
+                  ? 'Đang tải danh mục...'
+                  : `${recurringItems.length} khoản chi cố định • Lưu 1 document Firestore`}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div
+                data-testid="recurring-total-monthly"
+                className="px-3 py-1.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[12px] font-semibold font-mono-num text-[#B91C1C]"
+              >
+                Tổng định kỳ: {formatCurrency(totalRecurringMonthly)}/tháng
+              </div>
+              <button
+                type="button"
+                data-testid="add-recurring-expense-btn"
+                onClick={openAddRecurringModal}
+                className="min-h-[38px] px-3 rounded-lg bg-[#0F5132] hover:bg-[#0B3D26] text-white text-[12px] font-semibold inline-flex items-center gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" strokeWidth={2} />
+                Thêm chi phí định kỳ
+              </button>
+            </div>
+          </div>
+
+          <div className="divide-y divide-[#F1EFEA]">
+            {recurringItems.length === 0 ? (
+              <div className="px-4 py-8 text-center text-[12px] text-[#8A847C]">
+                Chưa có khoản chi phí định kỳ nào. Bấm "+ Thêm chi phí định kỳ" để bắt đầu.
+              </div>
+            ) : (
+              recurringItems.map((item) => {
+                const createdThisMonth = isRecurringCreatedThisMonth(item);
+                return (
+                  <div
+                    key={item.id}
+                    data-testid={`recurring-row-${item.id}`}
+                    className="px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[13px] font-semibold text-[#1C1B18]">{item.name}</span>
+                        {createdThisMonth && (
+                          <span
+                            data-testid={`recurring-created-badge-${item.id}`}
+                            className="px-2 py-0.5 rounded-full bg-[#E8F3EC] border border-[#BBF7D0] text-[#0F5132] text-[11px] font-medium"
+                          >
+                            Đã tạo kỳ {currentMonthBadge}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[#8A847C] mt-0.5">
+                        {item.category} • {getPaymentMethodLabel(item.method)}
+                        {item.dueDay
+                          ? ` • Ngày ${String(item.dueDay).padStart(2, '0')} hàng tháng`
+                          : ''}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono-num font-semibold text-[#B91C1C] mr-1">
+                        {formatCurrency(item.amount)}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid={`edit-recurring-${item.id}`}
+                        aria-label={`Sửa ${item.name}`}
+                        onClick={() => openEditRecurringModal(item)}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-[#E5E2DC] bg-white hover:bg-[#FAF9F6] text-[#1C1B18] text-[11px] font-medium inline-flex items-center gap-1"
+                      >
+                        <Pencil className="w-3.5 h-3.5 text-[#57534E]" strokeWidth={1.75} />
+                        Sửa
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`delete-recurring-${item.id}`}
+                        aria-label={`Xóa ${item.name}`}
+                        onClick={() => setDeletingRecurringItem(item)}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-[#FECACA] bg-white hover:bg-[#FEF2F2] text-[#B91C1C] text-[11px] font-medium inline-flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+                        Xóa
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`create-recurring-tx-${item.id}`}
+                        disabled={busy || createdThisMonth}
+                        onClick={() => void handleQuickCreateRecurring(item)}
+                        className="min-h-[34px] px-3 rounded-lg bg-[#0F5132] text-white text-[11px] font-semibold disabled:opacity-45"
+                      >
+                        {createdThisMonth ? `Đã tạo kỳ ${currentMonthBadge}` : 'Tạo phiếu chi kỳ này'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
       )}
+
+      <AppModal
+        open={recurringModalOpen}
+        title={editingRecurringId ? 'Chỉnh sửa chi phí định kỳ' : 'Thêm chi phí định kỳ'}
+        description="Lưu tập trung vào 1 document cấu hình duy nhất trên Firestore."
+        onClose={() => setRecurringModalOpen(false)}
+        onSubmit={handleSubmitRecurringModal}
+        submitLabel={editingRecurringId ? 'Lưu thay đổi' : 'Thêm vào danh mục'}
+        saving={recurringSaving}
+        testId="recurring-expense-modal"
+      >
+        <div className="space-y-3">
+          <div>
+            <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+              Tên khoản chi <span className="text-[#B91C1C]">*</span>
+            </label>
+            <input
+              type="text"
+              required
+              value={recFormName}
+              onChange={(e) => setRecFormName(e.target.value)}
+              placeholder="VD: Phí thu gom rác & vệ sinh"
+              className={APP_INPUT_CLASS}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                Danh mục chi
+              </label>
+              <select
+                value={recFormCategory}
+                onChange={(e) => setRecFormCategory(e.target.value)}
+                className={APP_SELECT_CLASS}
+              >
+                {recurringCategoryOptions.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                Hình thức thanh toán mặc định
+              </label>
+              <select
+                value={recFormMethod}
+                onChange={(e) => setRecFormMethod(e.target.value as PaymentMethod)}
+                className={APP_SELECT_CLASS}
+              >
+                <option value="bank_transfer">Chuyển khoản (VietQR)</option>
+                <option value="cash">Tiền mặt</option>
+                <option value="card">Thẻ</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                Số tiền mặc định (VNĐ) <span className="text-[#B91C1C]">*</span>
+              </label>
+              <CurrencyInput
+                value={recFormAmount}
+                onChange={setRecFormAmount}
+                placeholder="300.000"
+              />
+            </div>
+            <div>
+              <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+                Ngày nhắc hạn hàng tháng (tùy chọn)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={31}
+                value={recFormDueDay}
+                onChange={(e) => setRecFormDueDay(e.target.value)}
+                placeholder="VD: 5 (1–31)"
+                className={APP_INPUT_CLASS}
+              />
+            </div>
+          </div>
+        </div>
+      </AppModal>
+
+      <ConfirmDialog
+        open={Boolean(deletingRecurringItem)}
+        title="Xóa khoản chi phí định kỳ?"
+        message={
+          deletingRecurringItem ? (
+            <span>
+              Bạn có chắc muốn xóa <strong>{deletingRecurringItem.name}</strong> (
+              {formatCurrency(deletingRecurringItem.amount)}) khỏi danh mục chi phí cố định hàng
+              tháng? Các phiếu chi đã tạo trong quá khứ vẫn được giữ nguyên.
+            </span>
+          ) : (
+            ''
+          )
+        }
+        variant="danger"
+        confirmLabel="Xóa khỏi danh mục"
+        busy={recurringSaving}
+        onConfirm={handleConfirmDeleteRecurring}
+        onCancel={() => setDeletingRecurringItem(null)}
+        testId="delete-recurring-confirm"
+      />
 
       {/* 7. HÓA ĐƠN ĐIỆN TỬ */}
       {activeTab === 'einvoices' && (

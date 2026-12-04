@@ -687,6 +687,13 @@ export interface MonthlySummary {
     lastRebuiltBy: string | null;
     checksum: string;
   };
+  isLocked?: boolean;
+  tempUnlocked?: boolean;
+  tempUnlockReason?: string;
+  tempUnlockedBy?: string;
+  tempUnlockedAt?: string;
+  relockedAt?: string;
+  relockedBy?: string;
   updatedAt: string;
 }
 

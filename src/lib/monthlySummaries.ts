@@ -153,10 +153,11 @@ export async function applyMonthlySummaryDelta(params: {
   eventType: string;
   businessDate: string;
   accountingLockDate?: string | null;
+  allowUnlockedOverride?: boolean;
   delta: MonthlySummaryDelta;
 }): Promise<{ applied: boolean; reason?: 'locked_period' | 'duplicate_event' }> {
-  const { eventKey, eventType, businessDate, accountingLockDate, delta } = params;
-  if (accountingLockDate && businessDate <= accountingLockDate) {
+  const { eventKey, eventType, businessDate, accountingLockDate, allowUnlockedOverride, delta } = params;
+  if (!allowUnlockedOverride && accountingLockDate && businessDate <= accountingLockDate) {
     return { applied: false, reason: 'locked_period' };
   }
 
@@ -264,7 +265,7 @@ export async function applyMonthlySummaryDelta(params: {
     };
 
     tx.set(eventRef, evDoc);
-    tx.set(sumRef, nextSummary);
+    tx.set(sumRef, nextSummary, { merge: true });
     return { applied: true };
   });
 }
@@ -272,8 +273,9 @@ export async function applyMonthlySummaryDelta(params: {
 export async function recordTransactionToMonthlySummary(params: {
   txRecord: Pick<Transaction, 'id' | 'date' | 'direction' | 'type' | 'method' | 'amount' | 'category'>;
   accountingLockDate?: string | null;
+  allowUnlockedOverride?: boolean;
 }): Promise<void> {
-  const { txRecord, accountingLockDate } = params;
+  const { txRecord, accountingLockDate, allowUnlockedOverride } = params;
   if (
     txRecord.type === 'internal_transfer_in' ||
     txRecord.type === 'internal_transfer_out' ||
@@ -321,6 +323,7 @@ export async function recordTransactionToMonthlySummary(params: {
       eventType: `transaction_${txRecord.type}_${txRecord.direction}`,
       businessDate: txRecord.date,
       accountingLockDate,
+      allowUnlockedOverride,
       delta,
     });
   } catch (err) {
@@ -721,4 +724,97 @@ export async function rebuildYearSummaries(
   const maxM = options.maxMonth ?? 12;
   const months = Array.from({ length: maxM }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`);
   return rebuildMonthsBatch(months, actorName, options);
+}
+
+/**
+ * Owner/SuperAdmin temporary unlock of a single locked `monthly_summaries/{YYYY-MM}` document
+ * (1 Write to `monthly_summaries` + 1 immutable entry in `audit_logs`).
+ */
+export async function tempUnlockMonthlySummary(params: {
+  month: string;
+  reason: string;
+  actor: { uid: string; name: string; role: string };
+}): Promise<void> {
+  const { month, reason, actor } = params;
+  const cleanReason = reason.trim();
+  if (!cleanReason) throw new Error('Vui lòng nhập lý do mở khóa tạm thời.');
+  const now = new Date().toISOString();
+  await setDoc(
+    doc(db, 'monthly_summaries', month),
+    {
+      month,
+      isLocked: false,
+      tempUnlocked: true,
+      tempUnlockReason: cleanReason,
+      tempUnlockedBy: actor.name,
+      tempUnlockedAt: now,
+      updatedAt: now,
+    },
+    { merge: true }
+  );
+
+  const auditId = `aud_unlock_${month}_${Date.now()}`;
+  await setDoc(doc(db, 'audit_logs', auditId), {
+    id: auditId,
+    actionType: 'temp_unlock_period',
+    targetCollection: 'monthly_summaries',
+    targetId: month,
+    targetLabel: `Mở khóa tạm thời kỳ ${month}`,
+    actorUid: actor.uid,
+    actorName: actor.name,
+    actorRole: actor.role,
+    reason: cleanReason,
+    previousState: { isLocked: true },
+    newState: { isLocked: false, tempUnlocked: true, tempUnlockReason: cleanReason },
+    timestamp: now,
+  });
+}
+
+/**
+ * Re-lock a temporarily unlocked month:
+ * 1) Runs single-month reconciliation (`rebuildMonthsBatch([month])`) to recalculate exact expenses/profit.
+ * 2) Sets `isLocked: true, tempUnlocked: false` on `monthly_summaries/{month}`.
+ * 3) Writes immutable audit entry.
+ */
+export async function relockMonthlySummary(params: {
+  month: string;
+  actor: { uid: string; name: string; role: string };
+  roomCount?: number;
+}): Promise<MonthlySummary | null> {
+  const { month, actor, roomCount } = params;
+  const now = new Date().toISOString();
+  const rebuilt = await rebuildMonthsBatch([month], actor.name, { roomCount });
+  await setDoc(
+    doc(db, 'monthly_summaries', month),
+    {
+      isLocked: true,
+      tempUnlocked: false,
+      relockedAt: now,
+      relockedBy: actor.name,
+      updatedAt: now,
+    },
+    { merge: true }
+  );
+
+  const auditId = `aud_relock_${month}_${Date.now()}`;
+  await setDoc(doc(db, 'audit_logs', auditId), {
+    id: auditId,
+    actionType: 'relock_period',
+    targetCollection: 'monthly_summaries',
+    targetId: month,
+    targetLabel: `Khóa sổ lại kỳ ${month}`,
+    actorUid: actor.uid,
+    actorName: actor.name,
+    actorRole: actor.role,
+    reason: 'Hoàn tất bổ sung chứng từ & đối soát lại tháng',
+    previousState: { isLocked: false, tempUnlocked: true },
+    newState: {
+      isLocked: true,
+      tempUnlocked: false,
+      totalExpenses: rebuilt[0]?.expenses?.total ?? 0,
+      netCashFlow: rebuilt[0]?.cashFlow?.netCashFlow ?? 0,
+    },
+    timestamp: now,
+  });
+  return rebuilt[0] || null;
 }

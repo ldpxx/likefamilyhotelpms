@@ -16,6 +16,7 @@ import {
   Lock,
   RefreshCw,
   Search,
+  Unlock,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { db } from '../lib/firebase';
@@ -33,9 +34,15 @@ import {
   todayISO,
 } from '../lib/utils';
 import { getRoomRevenueInRange } from '../lib/revenueMetrics';
-import { rebuildMonthsBatch, rebuildYearSummaries } from '../lib/monthlySummaries';
+import {
+  rebuildMonthsBatch,
+  rebuildYearSummaries,
+  relockMonthlySummary,
+  tempUnlockMonthlySummary,
+} from '../lib/monthlySummaries';
 import { DateInputVN } from './DateInputVN';
 import { PaginationBar, usePagination } from './PaginationBar';
+import { APP_INPUT_CLASS, AppModal } from './AppDialogs';
 
 export type ReportSubTab =
   | 'overview'
@@ -114,6 +121,19 @@ export const ReportsSuiteView: React.FC<ReportsSuiteViewProps> = ({
   const [monthlyRows, setMonthlyRows] = useState<MonthlySummary[]>([]);
   const [loadingMonthly, setLoadingMonthly] = useState(false);
   const [reconcilingMonth, setReconcilingMonth] = useState<string | null>(null);
+  const [unlockModalMonth, setUnlockModalMonth] = useState<string | null>(null);
+  const [unlockReason, setUnlockReason] = useState('');
+  const [unlockBusy, setUnlockBusy] = useState(false);
+
+  const tempUnlockedMonthlyRows = useMemo(
+    () =>
+      monthlyRows.filter(
+        (m) =>
+          Boolean(hotelConfig.accountingLockDate && `${m.month}-28` <= hotelConfig.accountingLockDate) &&
+          m.isLocked === false
+      ),
+    [monthlyRows, hotelConfig.accountingLockDate]
+  );
 
   const loadMonthlySummaries = async () => {
     setLoadingMonthly(true);
@@ -1147,7 +1167,25 @@ export const ReportsSuiteView: React.FC<ReportsSuiteViewProps> = ({
 
       {/* 6. BÁO CÁO THÁNG (M3 monthly_summaries) */}
       {activeTab === 'monthly' && (
-        <div className="bg-white border border-[#E5E2DC] rounded-xl overflow-hidden">
+        <div className="space-y-3">
+          {tempUnlockedMonthlyRows.length > 0 && (
+            <div
+              data-testid="monthly-temp-unlock-banner"
+              className="px-4 py-2.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] text-[12px] flex flex-wrap items-center justify-between gap-2"
+            >
+              <span>
+                Kỳ{' '}
+                <strong>
+                  {tempUnlockedMonthlyRows
+                    .map((m) => `${m.month.slice(5, 7)}/${m.month.slice(0, 4)}`)
+                    .join(', ')}
+                </strong>{' '}
+                đang mở khóa tạm thời để bổ sung chứng từ — Bấm <strong>Khóa sổ lại</strong> sau khi
+                hoàn tất.
+              </span>
+            </div>
+          )}
+          <div className="bg-white border border-[#E5E2DC] rounded-xl overflow-hidden">
           <div className="px-4 py-3 border-b border-[#E5E2DC] flex items-center justify-between gap-2">
             <span className="text-[13px] font-semibold text-[#1C1B18]">
               Tổng hợp 12 tháng (`monthly_summaries`)
@@ -1202,14 +1240,21 @@ export const ReportsSuiteView: React.FC<ReportsSuiteViewProps> = ({
               </thead>
               <tbody className="divide-y divide-[#F1EFEA]">
                 {monthlyRows.map((m) => {
-                  const locked = Boolean(
+                  const isByLockDate = Boolean(
                     hotelConfig.accountingLockDate && `${m.month}-28` <= hotelConfig.accountingLockDate
                   );
+                  const isTempUnlocked = isByLockDate && m.isLocked === false;
+                  const locked = isByLockDate && !isTempUnlocked;
                   return (
                     <tr key={m.month} data-testid={`monthly-row-${m.month}`} className="hover:bg-[#FAF9F6]">
                       <td className="px-4 py-2 font-mono-num font-semibold flex items-center gap-1.5">
                         {m.month}
                         {locked && <Lock className="w-3 h-3 text-[#B45309]" />}
+                        {isTempUnlocked && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#FEF3C7] text-[#B45309] text-[10px] font-sans font-medium">
+                            <Unlock className="w-3 h-3" /> Mở khóa tạm
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-2 text-right font-mono-num">{formatCurrency(m.revenue?.room || 0)}</td>
                       <td className="px-4 py-2 text-right font-mono-num">
@@ -1226,14 +1271,61 @@ export const ReportsSuiteView: React.FC<ReportsSuiteViewProps> = ({
                       </td>
                       <td className="px-4 py-2 text-right">
                         {isAdmin && (
-                          <button
-                            type="button"
-                            disabled={locked || reconcilingMonth === m.month}
-                            onClick={() => void handleReconcileSingleMonth(m.month)}
-                            className="h-7 px-2.5 rounded-md border border-[#E5E2DC] hover:border-[#0F5132] text-[11px] disabled:opacity-40"
-                          >
-                            {locked ? 'Đã khóa sổ' : reconcilingMonth === m.month ? 'Đang đối soát...' : 'Đối soát'}
-                          </button>
+                          <div className="inline-flex items-center gap-1.5 justify-end">
+                            {locked ? (
+                              <>
+                                <span className="text-[11px] text-[#8A847C]">Đã khóa sổ</span>
+                                <button
+                                  type="button"
+                                  data-testid={`unlock-month-${m.month}`}
+                                  onClick={() => {
+                                    setUnlockModalMonth(m.month);
+                                    setUnlockReason('');
+                                  }}
+                                  className="h-7 px-2.5 rounded-md border border-[#F59E0B] text-[#B45309] hover:bg-[#FFFBEB] text-[11px] font-medium"
+                                >
+                                  Mở khóa
+                                </button>
+                              </>
+                            ) : isTempUnlocked ? (
+                              <button
+                                type="button"
+                                data-testid={`relock-month-${m.month}`}
+                                disabled={reconcilingMonth === m.month}
+                                onClick={async () => {
+                                  setReconcilingMonth(m.month);
+                                  try {
+                                    await relockMonthlySummary({
+                                      month: m.month,
+                                      actor: { uid: actor.uid, name: actor.name, role: 'owner' },
+                                      roomCount: rooms.length,
+                                    });
+                                    await loadMonthlySummaries();
+                                    notify(`Đã đối soát & khóa sổ lại kỳ ${m.month}.`);
+                                  } catch (err) {
+                                    notify(
+                                      err instanceof Error ? err.message : 'Lỗi khóa sổ lại tháng',
+                                      'error'
+                                    );
+                                  } finally {
+                                    setReconcilingMonth(null);
+                                  }
+                                }}
+                                className="h-7 px-2.5 rounded-md bg-[#B45309] hover:bg-[#92400E] text-white text-[11px] font-semibold disabled:opacity-40"
+                              >
+                                {reconcilingMonth === m.month ? 'Đang đối soát...' : 'Khóa sổ lại'}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={reconcilingMonth === m.month}
+                                onClick={() => void handleReconcileSingleMonth(m.month)}
+                                className="h-7 px-2.5 rounded-md border border-[#E5E2DC] hover:border-[#0F5132] text-[11px] disabled:opacity-40"
+                              >
+                                {reconcilingMonth === m.month ? 'Đang đối soát...' : 'Đối soát'}
+                              </button>
+                            )}
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -1243,7 +1335,55 @@ export const ReportsSuiteView: React.FC<ReportsSuiteViewProps> = ({
             </table>
           </div>
         </div>
+        </div>
       )}
+
+      <AppModal
+        open={Boolean(unlockModalMonth)}
+        title={`Mở khóa tạm thời kỳ ${unlockModalMonth || ''}`}
+        description="Chỉ Chủ khách sạn mới được bổ sung chứng từ cho kỳ đã khóa. Bấm Khóa sổ lại sau khi hoàn tất."
+        onClose={() => setUnlockModalMonth(null)}
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (!unlockModalMonth) return;
+          if (!unlockReason.trim()) {
+            notify('Vui lòng nhập lý do mở khóa tạm thời', 'warning');
+            return;
+          }
+          setUnlockBusy(true);
+          try {
+            await tempUnlockMonthlySummary({
+              month: unlockModalMonth,
+              reason: unlockReason,
+              actor: { uid: actor.uid, name: actor.name, role: 'owner' },
+            });
+            await loadMonthlySummaries();
+            notify(`Đã mở khóa tạm thời kỳ ${unlockModalMonth}.`);
+            setUnlockModalMonth(null);
+          } catch (err) {
+            notify(err instanceof Error ? err.message : 'Lỗi mở khóa tạm thời', 'error');
+          } finally {
+            setUnlockBusy(false);
+          }
+        }}
+        submitLabel="Xác nhận mở khóa"
+        saving={unlockBusy}
+        testId="temp-unlock-month-modal"
+      >
+        <div>
+          <label className="block text-[12px] font-medium text-[#57534E] mb-1">
+            Lý do mở khóa tạm thời <span className="text-[#B91C1C]">*</span>
+          </label>
+          <input
+            type="text"
+            required
+            value={unlockReason}
+            onChange={(e) => setUnlockReason(e.target.value)}
+            placeholder="VD: Bổ sung hóa đơn điện tháng 10"
+            className={APP_INPUT_CLASS}
+          />
+        </div>
+      </AppModal>
 
       {/* 7. DỊCH VỤ */}
       {activeTab === 'services' && (

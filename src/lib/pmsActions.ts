@@ -2501,8 +2501,10 @@ export async function mergeBookingsIntoGroup(
  */
 export function assertPeriodOpen(
   transactionDateISO: string,
-  accountingLockDate?: string | null
+  accountingLockDate?: string | null,
+  options?: { allowUnlockedOverride?: boolean }
 ): void {
+  if (options?.allowUnlockedOverride) return;
   if (!accountingLockDate) return;
   if (transactionDateISO <= accountingLockDate) {
     throw new Error(
@@ -2650,12 +2652,15 @@ export async function recordTransaction(params: {
   method: PaymentMethod;
   date?: string;
   accountingLockDate?: string | null;
+  allowUnlockedOverride?: boolean;
   note?: string;
   actor: ActorInfo;
 }): Promise<Transaction> {
   const now = new Date().toISOString();
   const txDate = params.date || todayISO();
-  assertPeriodOpen(txDate, params.accountingLockDate);
+  assertPeriodOpen(txDate, params.accountingLockDate, {
+    allowUnlockedOverride: params.allowUnlockedOverride,
+  });
 
   const txId = generateId('tx');
   const amount = Math.max(0, Math.round(params.amount));
@@ -2702,6 +2707,7 @@ export async function recordTransaction(params: {
   await recordTransactionToMonthlySummary({
     txRecord: tx,
     accountingLockDate: params.accountingLockDate,
+    allowUnlockedOverride: params.allowUnlockedOverride,
   });
 
   await writeAuditLog({
