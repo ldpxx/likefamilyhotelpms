@@ -7,6 +7,17 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.4] - 04/12/2026 (Nâng cấp Modal Đặt Phòng Đoàn & Modal Đặt phòng mới)
+
+### Added
+- `src/components/GroupBookingModal.tsx`:
+  - Kiểm tra phòng trống tức thì (0 query lặp nhờ `fetchedRangesRef`), nhãn `(Bận / Trùng lịch)` vs `· Trống` trên dropdown, cảnh báo trùng chéo nội bộ đoàn, nút **`Tìm phòng trống (N phòng)`** chọn nhanh nhiều phòng theo loại phòng, banner cảnh báo + tối đa 3 nút **`Đổi sang P.xxx`** 1 chạm và khóa nút lưu khi còn trùng.
+  - Chế độ **`Tổng tiền phòng thỏa thuận cả đoàn (VND)` → `Chia đều cả đoàn`** (thuật toán 2 tầng `0đ` lệch, an toàn React 18 StrictMode) và nút chia đều từng phòng.
+- `scripts/qa_group_booking_modal_emulator.mjs`: kiểm thử Playwright 3 kịch bản (trùng lịch & đổi 1 chạm, đoàn 27 đêm `16.480.000đ`, đơn lẻ 31 đêm `5.500.000đ`), Mobile `390×844` `0px` overflow, `0` lỗi console (`ALL_GROUP_BOOKING_MODAL_TESTS_PASSED`). Đã deploy Production (`https://likefamilypms.web.app`).
+
+### Changed
+- `src/components/GroupBookingModal.tsx`, `src/components/PricingEditor.tsx` & `src/components/BookingCreateModal.tsx`: gỡ `step="10000"` → `step={1}` trên toàn bộ ô nhập giá và mặc định thu gọn lưới từng đêm cho phòng `>= 7 đêm` (`Xem / chỉnh từng đêm (N) ▾`).
+
 ## [2.2.3] - 04/12/2026 (Đồng bộ 5 màn hình danh sách & Tái cấu trúc `Báo cáo` (7 mục) + `Tài chính` (7 mục))
 
 ### Added

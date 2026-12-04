@@ -814,7 +814,7 @@ export const BookingCreateModal: React.FC<BookingCreateModalProps> = ({
                     <input
                       type="number"
                       min={0}
-                      step={10000}
+                      step={1}
                       value={effectiveHourlyTotal}
                       onChange={(e) => setHourlyTotalOverride(Math.max(0, Number(e.target.value) || 0))}
                       className="w-32 h-8 px-2.5 text-right rounded-lg border border-[#E5E2DC] bg-white font-mono-num text-[13px] font-semibold"
@@ -834,7 +834,7 @@ export const BookingCreateModal: React.FC<BookingCreateModalProps> = ({
               <input
                 type="number"
                 min={0}
-                step={50000}
+                step={1}
                 value={depositPaid}
                 onChange={(e) => setDepositPaid(Math.max(0, Number(e.target.value) || 0))}
                 className="w-full h-9 px-3 rounded-lg border border-[#E5E2DC] text-[13px] font-mono-num"

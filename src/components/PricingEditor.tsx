@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Calculator, Layers } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Calculator, ChevronDown, ChevronUp, Layers } from 'lucide-react';
 import type { DailyRate, RoomType } from '../types/pms';
 import {
   applyUniformDailyRate,
@@ -29,8 +29,15 @@ export const PricingEditor: React.FC<PricingEditorProps> = ({
 }) => {
   const [bulkRateInput, setBulkRateInput] = useState('');
   const [totalTargetInput, setTotalTargetInput] = useState('');
+  const [nightsExpanded, setNightsExpanded] = useState(() => dailyRates.length < 7);
+
+  useEffect(() => {
+    setNightsExpanded(dailyRates.length < 7);
+  }, [dailyRates.length]);
 
   const currentTotal = sumDailyRates(dailyRates);
+  const avgNightRate =
+    dailyRates.length > 0 ? Math.round(currentTotal / dailyRates.length) : 0;
 
   const handleSelectTier = (tierId: string) => {
     const tier = roomType?.priceTiers.find((t) => t.id === tierId);
@@ -104,7 +111,7 @@ export const PricingEditor: React.FC<PricingEditorProps> = ({
               <input
                 type="number"
                 min={0}
-                step={10000}
+                step={1}
                 value={bulkRateInput}
                 onChange={(e) => setBulkRateInput(e.target.value)}
                 placeholder="VD: 320000"
@@ -130,7 +137,7 @@ export const PricingEditor: React.FC<PricingEditorProps> = ({
               <input
                 type="number"
                 min={0}
-                step={10000}
+                step={1}
                 value={totalTargetInput}
                 onChange={(e) => setTotalTargetInput(e.target.value)}
                 placeholder="VD: 2000000"
@@ -149,40 +156,69 @@ export const PricingEditor: React.FC<PricingEditorProps> = ({
         </div>
       )}
 
-      {/* 4. Per-night editable table */}
-      <div
-        className={`grid gap-1.5 ${
-          compact ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4'
-        } max-h-48 overflow-y-auto pr-1`}
-      >
-        {dailyRates.map((d, idx) => (
-          <div
-            key={d.date}
-            className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-[#E5E2DC]"
+      {/* 4. Collapsible summary for >= 7 nights + Per-night editable table */}
+      {dailyRates.length >= 7 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-[#E5E2DC] text-[12px]">
+          <span className="font-mono-num text-[#1C1B18]">
+            <strong>{dailyRates.length} đêm</strong> · Bình quân ~
+            <strong>{formatCurrency(avgNightRate)}/đêm</strong> · Tổng phòng:{' '}
+            <strong className="text-[#1B5E4B]">{formatCurrency(currentTotal)}</strong>
+          </span>
+          <button
+            type="button"
+            data-testid="pricing-toggle-nights"
+            onClick={() => setNightsExpanded((v) => !v)}
+            className="h-7 px-2.5 rounded-md bg-[#E8F3EC] text-[#0F5132] font-medium inline-flex items-center gap-1"
           >
-            <div className="text-[11px] text-[#57534E] shrink-0">
-              <span className="font-mono-num font-medium text-[#1C1B18]">
-                {formatDateVN(d.date)}
-              </span>{' '}
-              <span>({getWeekdayLabelVN(d.date)})</span>
-            </div>
-            {disabled ? (
-              <span className="text-[12px] font-mono-num font-medium text-[#1C1B18]">
-                {formatCurrency(d.rate)}
-              </span>
+            <span>
+              {nightsExpanded
+                ? 'Thu gọn'
+                : `Xem / chỉnh từng đêm (${dailyRates.length})`}
+            </span>
+            {nightsExpanded ? (
+              <ChevronUp className="w-3.5 h-3.5" />
             ) : (
-              <input
-                type="number"
-                min={0}
-                step={10000}
-                value={d.rate}
-                onChange={(e) => handleEditNight(idx, e.target.value)}
-                className="w-24 text-right text-[12px] font-mono-num font-medium text-[#1C1B18] bg-transparent border-b border-transparent focus:border-[#1B5E4B] focus:outline-none"
-              />
+              <ChevronDown className="w-3.5 h-3.5" />
             )}
-          </div>
-        ))}
-      </div>
+          </button>
+        </div>
+      )}
+
+      {(dailyRates.length < 7 || nightsExpanded) && (
+        <div
+          className={`grid gap-1.5 ${
+            compact ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4'
+          } max-h-48 overflow-y-auto pr-1`}
+        >
+          {dailyRates.map((d, idx) => (
+            <div
+              key={d.date}
+              className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-[#E5E2DC]"
+            >
+              <div className="text-[11px] text-[#57534E] shrink-0">
+                <span className="font-mono-num font-medium text-[#1C1B18]">
+                  {formatDateVN(d.date)}
+                </span>{' '}
+                <span>({getWeekdayLabelVN(d.date)})</span>
+              </div>
+              {disabled ? (
+                <span className="text-[12px] font-mono-num font-medium text-[#1C1B18]">
+                  {formatCurrency(d.rate)}
+                </span>
+              ) : (
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={d.rate}
+                  onChange={(e) => handleEditNight(idx, e.target.value)}
+                  className="w-24 text-right text-[12px] font-mono-num font-medium text-[#1C1B18] bg-transparent border-b border-transparent focus:border-[#1B5E4B] focus:outline-none"
+                />
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 };
