@@ -12,6 +12,7 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 ### Added
 - `src/components/ReportsSuiteView.tsx`, `src/components/FinanceSuiteView.tsx`, `src/lib/monthlySummaries.ts`, `src/lib/pmsActions.ts`, `firestore.rules`: bổ sung cơ chế **Mở khóa sổ tạm thời (`tempUnlockMonthlySummary` / `relockMonthlySummary`)** cho Chủ khách sạn trên `Báo cáo → Báo cáo tháng` (`Mở khóa` kèm lý do + `audit_logs`, thanh nhắc ở `Báo cáo tháng` & `Tài chính → Chi phí`, `Khóa sổ lại` tự động đối soát đơn tháng), giữ nguyên chặn cứng đối với Lễ tân/nhân viên thường và `{ merge: true }` trong `applyMonthlySummaryDelta`.
 - `scripts/qa_temp_unlock_period.mjs`: Playwright Emulator QA đạt `TEMP_UNLOCK_PERIOD_QA_PASSED`.
+- Đóng gói Android APK `v2.2.6` (`versionCode: 5`): [LikeFamilyPMS_v2.2.6_2026-12-05.apk](./LikeFamilyPMS_v2.2.6_2026-12-05.apk) (`4.51 MB`, `APK_EMU_HITS=0`).
 - `src/components/FinanceSuiteView.tsx` & `firestore.rules`: nâng cấp tab **`Tài chính → Chi phí định kỳ`** hỗ trợ Thêm / Sửa / Xóa danh mục chi phí cố định hàng tháng lưu tập trung trong 1 document `hotel_config/recurring_expenses` (`1` Read khi mở tab, `1` Write mỗi thao tác), hiển thị `Tổng định kỳ: .../tháng`, ngày nhắc hạn (1–31), và badge **`Đã tạo kỳ MM/YYYY`** chống tạo trùng phiếu chi.
 - `scripts/qa_recurring_expenses_crud.mjs`: Playwright Emulator QA (Desktop `1440×900` & Mobile `390×844`) đạt `RECURRING_EXPENSES_CRUD_QA_PASSED`.
 

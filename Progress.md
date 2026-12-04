@@ -1,7 +1,7 @@
 # Like Family PMS — Sổ Tay Kỹ Thuật & Trạng Thái Dự Án (`Progress.md`)
 
 - **Phiên bản hiện tại:** `v2.2.6` (**ĐÃ GO-LIVE CHÍNH THỨC** trên `https://likefamilypms.web.app` — dọn sạch 100% dữ liệu mẫu `QA2M_*` & thu hồi tài khoản `qa_runner`, nhập hoàn chỉnh dữ liệu vận hành thực tế GoHost 2026 (`962` đơn, `91` đoàn, `663` khách, `841` giao dịch, `432` chỉ mục `room_occupancy` với **`0` xung đột trên `15/15` phòng**), bật khóa sổ lịch sử `accountingLockDate: '2026-10-31'`)
-- **Cập nhật lần cuối:** `2026-12-05 03:04 (UTC+7)`
+- **Cập nhật lần cuối:** `2026-12-05 03:08 (UTC+7)`
 - **Trạng thái tổng thể:** **HOÀN TẤT & ĐÃ PHÁT HÀNH PRODUCTION (`https://likefamilypms.web.app`)** toàn bộ lộ trình tối ưu dữ liệu **M0 → M4** (`main`: Server-Side Cursor Pagination, 14 Composite Indexes `READY`, `searchTokens` backfill `962` đơn / `580` khách, `monthly_summaries` `2026-01..2026-12`, Sao lưu 2 luồng & Safe Pruning)
 - **URL Production:** https://likefamilypms.web.app (Nhân viên: `/` | SuperAdmin gốc: `/superadmin`)
 - **Firebase Project ID:** `likefamilypms`
@@ -381,3 +381,4 @@ Hotel PMS/
   - **Giao diện ([ReportsSuiteView.tsx](./src/components/ReportsSuiteView.tsx), [FinanceSuiteView.tsx](./src/components/FinanceSuiteView.tsx)):** Bổ sung nút **`Mở khóa`** (yêu cầu nhập lý do qua `AppModal`) & **`Khóa sổ lại`** trong `Báo cáo → Báo cáo tháng`; hiển thị thanh nhắc vàng khi có kỳ mở khóa tạm ở cả `Báo cáo tháng` và `Tài chính → Chi phí`; hiển thị hướng dẫn rõ ràng cho Chủ KS vs. chặn cứng cho Lễ tân khi nhập ngày thuộc kỳ đang khóa.
   - **Nghiệm thu Offline ([qa_temp_unlock_period.mjs](./scripts/qa_temp_unlock_period.mjs)):** Playwright Emulator (`127.0.0.1`) xác minh Lễ tân bị chặn (`15/10/2026`), Chủ KS nhận gợi ý → Mở khóa `2026-10` → Chi bổ sung `500.000đ` ngày `15/10/2026` → Khóa sổ lại (`expenses.total === 500000`, `isLocked === true`, `tempUnlocked === false`), Desktop `1440×900` & Mobile `390×844` đạt **`TEMP_UNLOCK_PERIOD_QA_PASSED`** (`0` lỗi console, `0px` tràn ngang).
   - **Deploy Production (`2026-12-05`):** `npx tsc -b && npm run build` (`6.49s`, `DIST_EMU_HITS=0`), deploy thành công `firestore:rules` + `hosting` lên `https://likefamilypms.web.app`.
+  - **Đóng gói Android APK `v2.2.6` (`versionCode 5`):** `npx cap sync android` (`0.115s`) & Gradle `assembleDebug` (`BUILD SUCCESSFUL in 27s`, `APK_EMU_HITS=0`) xuất [LikeFamilyPMS_v2.2.6_2026-12-05.apk](./LikeFamilyPMS_v2.2.6_2026-12-05.apk) (`4,730,078 bytes` / `4.51 MB`).
