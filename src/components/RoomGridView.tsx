@@ -20,6 +20,7 @@ import { usePms } from '../context/PmsContext';
 import type { Booking, HousekeepingStatus, Room } from '../types/pms';
 import {
   addDays,
+  calculateBookingPaymentSummaryWithFallback,
   diffDays,
   formatCurrency,
   formatDateVN,
@@ -64,6 +65,7 @@ export const RoomGridView: React.FC<RoomGridViewProps> = ({
     bookings,
     guests,
     customerGroups,
+    transactions,
     hotelConfig,
     actor,
     retryHydration,
@@ -162,8 +164,13 @@ export const RoomGridView: React.FC<RoomGridViewProps> = ({
       (b) => b.status === 'in_house' && (b.hasPendingAsm || b.hasStayPermitAlert)
     ).length;
 
+    const getHotBal = (b: Booking) => {
+      const scope = b.groupId ? bookings.filter((x) => x.groupId === b.groupId) : [b];
+      const sum = calculateBookingPaymentSummaryWithFallback(scope, transactions);
+      return sum.byBookingId[b.id]?.remaining ?? sum.remaining;
+    };
     const receivableToday = [...inHouseList, ...Array.from(roomStatusMap.arriving.values())].reduce(
-      (sum, b) => sum + Math.max(0, getBookingGuestBalance(b)),
+      (sum, b) => sum + Math.max(0, getHotBal(b)),
       0
     );
 
@@ -715,7 +722,15 @@ export const RoomGridView: React.FC<RoomGridViewProps> = ({
                   const isOccupied = Boolean(active);
                   const isMaintenance = room.hkStatus === 'maintenance';
                   const isDirty = room.hkStatus === 'dirty' || room.hkStatus === 'cleaning';
-                  const balance = primaryBooking ? getBookingGuestBalance(primaryBooking) : 0;
+                  const balance = primaryBooking
+                    ? (() => {
+                        const scope = primaryBooking.groupId
+                          ? bookings.filter((x) => x.groupId === primaryBooking.groupId)
+                          : [primaryBooking];
+                        const sum = calculateBookingPaymentSummaryWithFallback(scope, transactions);
+                        return sum.byBookingId[primaryBooking.id]?.remaining ?? sum.remaining;
+                      })()
+                    : 0;
                   const stayPermitExpiry = getNearestStayPermitExpiry(primaryBooking);
                   const permitDaysLeft = stayPermitExpiry ? diffDays(today, stayPermitExpiry) : null;
 

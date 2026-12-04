@@ -4,6 +4,8 @@ import {
   BedDouble,
   Building2,
   CalendarRange,
+  ChevronDown,
+  ChevronRight,
   ClipboardList,
   FileSliders,
   Landmark,
@@ -14,6 +16,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  Wallet,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -27,7 +30,8 @@ import { TimelineCalendarView } from './components/TimelineCalendarView';
 import { AvailabilityFinder } from './components/AvailabilityFinder';
 import { BookingsAndGroupsView } from './components/BookingsAndGroupsView';
 import { OtaReconciliationView } from './components/OtaReconciliationView';
-import { FinanceReportsView } from './components/FinanceReportsView';
+import { ReportsSuiteView, REPORT_SUB_TABS, type ReportSubTab } from './components/ReportsSuiteView';
+import { FinanceSuiteView, FINANCE_SUB_TABS, type FinanceSubTab } from './components/FinanceSuiteView';
 import { FormCustomizerView } from './components/FormCustomizerView';
 import { StaffAndAuditView } from './components/StaffAndAuditView';
 import { SettingsAndAdminView } from './components/SettingsAndAdminView';
@@ -49,6 +53,7 @@ type NavKey =
   | 'finder'
   | 'bookings'
   | 'ota'
+  | 'reports'
   | 'finance'
   | 'forms'
   | 'staff'
@@ -83,6 +88,10 @@ export const App: React.FC = () => {
   const [savingFirstPass, setSavingFirstPass] = useState(false);
 
   const [nav, setNav] = useState<NavKey>('rooms');
+  const [reportsSubTab, setReportsSubTab] = useState<ReportSubTab>('overview');
+  const [financeSubTab, setFinanceSubTab] = useState<FinanceSubTab>('overview');
+  const [reportsMenuOpen, setReportsMenuOpen] = useState(true);
+  const [financeMenuOpen, setFinanceMenuOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isSuperAdminRoute, setIsSuperAdminRoute] = useState(
     () => window.location.pathname.toLowerCase().startsWith('/superadmin')
@@ -430,7 +439,8 @@ export const App: React.FC = () => {
       { id: 'finder', label: 'Tìm phòng trống', icon: Search, group: 'frontdesk' },
       { id: 'bookings', label: 'Đơn, Đoàn & ASM', icon: ClipboardList, group: 'frontdesk' },
       { id: 'ota', label: 'Đối soát OTA', icon: Landmark, group: 'management' },
-      { id: 'finance', label: 'Tài chính & P&L', icon: BarChart3, group: 'management' },
+      { id: 'reports', label: 'Báo cáo', icon: BarChart3, group: 'management' },
+      { id: 'finance', label: 'Tài chính', icon: Wallet, group: 'management' },
       { id: 'forms', label: 'Tùy chỉnh biểu mẫu', icon: FileSliders, group: 'management' },
       { id: 'staff', label: 'Nhân viên & Nhật ký', icon: ShieldCheck, group: 'management' },
       { id: 'settings', label: 'Cài đặt & Sao lưu', icon: Settings, group: 'management' },
@@ -522,6 +532,68 @@ export const App: React.FC = () => {
                 .map((item) => {
                   const Icon = item.icon;
                   const active = nav === item.id;
+                  if (item.id === 'reports' || item.id === 'finance') {
+                    const isReports = item.id === 'reports';
+                    const isOpen = isReports ? reportsMenuOpen : financeMenuOpen;
+                    const toggleOpen = () =>
+                      isReports ? setReportsMenuOpen((v) => !v) : setFinanceMenuOpen((v) => !v);
+                    const subList = isReports ? REPORT_SUB_TABS : FINANCE_SUB_TABS;
+                    return (
+                      <div key={item.id} className="space-y-0.5">
+                        <button
+                          type="button"
+                          data-testid={`sidebar-group-${item.id}`}
+                          onClick={() => {
+                            setNav(item.id);
+                            toggleOpen();
+                          }}
+                          className={`w-full h-9 px-2.5 rounded-lg text-[13px] font-medium flex items-center justify-between transition-colors ${
+                            active
+                              ? 'bg-[#E8F3EC] text-[#0F5132]'
+                              : 'text-[#57534E] hover:bg-[#FAF9F6] hover:text-[#1C1B18]'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 truncate">
+                            <Icon className="w-4 h-4 shrink-0" strokeWidth={1.5} />
+                            <span className="truncate">{item.label}</span>
+                          </span>
+                          {isOpen ? (
+                            <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                        </button>
+                        {isOpen && (
+                          <div className="pl-7 pr-1 space-y-0.5">
+                            {subList.map((sub) => {
+                              const subActive =
+                                active &&
+                                (isReports ? reportsSubTab === sub.id : financeSubTab === sub.id);
+                              return (
+                                <button
+                                  key={sub.id}
+                                  type="button"
+                                  data-testid={`sidebar-${item.id}-${sub.id}`}
+                                  onClick={() => {
+                                    setNav(item.id);
+                                    if (isReports) setReportsSubTab(sub.id as ReportSubTab);
+                                    else setFinanceSubTab(sub.id as FinanceSubTab);
+                                  }}
+                                  className={`w-full h-7 px-2 rounded-md text-[12px] text-left truncate transition-colors ${
+                                    subActive
+                                      ? 'bg-[#E8F3EC]/80 text-[#0F5132] font-semibold'
+                                      : 'text-[#57534E] hover:bg-[#FAF9F6] hover:text-[#1C1B18]'
+                                  }`}
+                                >
+                                  {sub.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
                   return (
                     <button
                       key={item.id}
@@ -735,7 +807,20 @@ export const App: React.FC = () => {
             />
           )}
 
-          {nav === 'finance' && <FinanceReportsView />}
+          {nav === 'reports' && (
+            <ReportsSuiteView
+              activeTab={reportsSubTab}
+              onChangeTab={setReportsSubTab}
+              onSelectBooking={(b) => setActiveBookingModal({ bookingId: b.id })}
+            />
+          )}
+          {nav === 'finance' && (
+            <FinanceSuiteView
+              activeTab={financeSubTab}
+              onChangeTab={setFinanceSubTab}
+              onSelectBooking={(b) => setActiveBookingModal({ bookingId: b.id })}
+            />
+          )}
           {nav === 'forms' && <FormCustomizerView />}
           {nav === 'staff' && <StaffAndAuditView />}
           {nav === 'settings' && <SettingsAndAdminView />}

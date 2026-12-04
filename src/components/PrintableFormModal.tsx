@@ -4,9 +4,10 @@ import { CheckSquare, ChevronDown, ChevronUp, Download, Printer, SlidersHorizont
 import { usePms } from '../context/PmsContext';
 import type { Booking, FormTemplate, FormTemplateType, Transaction } from '../types/pms';
 import {
+  calculateBookingPaymentSummary,
+  deduplicateTransactions,
   formatCurrency,
   formatDateVN,
-  getBookingFinancialSummary,
   getPaymentMethodLabel,
   todayISO,
 } from '../lib/utils';
@@ -112,58 +113,12 @@ export const FormPaperPreview: React.FC<{
 
   const selectedIdSet = useMemo(() => new Set(bookingsList.map((b) => b.id)), [bookingsList]);
 
-  // Financial aggregation across selectedBookings
+  // Financial aggregation across selectedBookings (Single Source of Truth: deduplicated transactions)
   const financials = useMemo(() => {
-    let grandTotal = 0;
-    let totalPaid = 0;
-    let totalOtaDebt = 0;
-
-    const txByBooking = new Map<string, Transaction[]>();
-    for (const t of transactions) {
-      if (t.status !== 'active' || !t.bookingId) continue;
-      const arr = txByBooking.get(t.bookingId) || [];
-      arr.push(t);
-      txByBooking.set(t.bookingId, arr);
-    }
-
-    for (const b of bookingsList) {
-      const bTotal =
-        (b.grossRoomTotal || 0) + (b.serviceTotal || 0) + (b.hourlySurcharge || 0);
-      grandTotal += bTotal;
-
-      const bTx = txByBooking.get(b.id) || [];
-      if (bTx.length > 0) {
-        let paid = 0;
-        for (const t of bTx) {
-          if (t.method === 'ota_debt') continue;
-          if (
-            t.type === 'deposit' ||
-            t.type === 'payment' ||
-            t.type === 'reclassification_in' ||
-            t.type === 'internal_transfer_in'
-          ) {
-            paid += t.amount || 0;
-          } else if (
-            t.type === 'refund' ||
-            t.type === 'reclassification_out' ||
-            t.type === 'internal_transfer_out'
-          ) {
-            paid -= t.amount || 0;
-          }
-        }
-        totalPaid += Math.max(0, paid);
-      } else {
-        totalPaid += (b.depositPaid || 0) + (b.guestPaid || 0);
-      }
-
-      const fin = getBookingFinancialSummary(b);
-      totalOtaDebt += fin.otaPendingDebt || 0;
-    }
-
-    // Group-level unattributed payments (if any transaction has groupId but no bookingId)
+    const summary = calculateBookingPaymentSummary(bookingsList, transactions);
     let groupSharedPaid = 0;
     if (booking.groupId) {
-      for (const t of transactions) {
+      for (const t of summary.dedupedTransactions) {
         if (
           t.status === 'active' &&
           t.groupId === booking.groupId &&
@@ -175,16 +130,17 @@ export const FormPaperPreview: React.FC<{
         }
       }
     }
-    if (scopeMode === 'all' && groupSharedPaid > 0) {
-      totalPaid += groupSharedPaid;
-    }
-
-    const balance = Math.max(0, grandTotal - totalPaid - totalOtaDebt);
-    return { grandTotal, totalPaid, totalOtaDebt, groupSharedPaid, balance };
-  }, [bookingsList, transactions, booking.groupId, scopeMode]);
+    return {
+      grandTotal: summary.totalAmount,
+      totalPaid: summary.paid,
+      totalOtaDebt: summary.otaPendingDebt,
+      groupSharedPaid,
+      balance: summary.remaining,
+    };
+  }, [bookingsList, transactions, booking.groupId]);
 
   const relevantTransactions = useMemo(() => {
-    return transactions
+    return deduplicateTransactions(transactions)
       .filter(
         (t) =>
           t.status === 'active' &&
@@ -695,35 +651,7 @@ export const PrintableFormModal: React.FC<PrintableFormModalProps> = ({
   );
 
   const balanceTotal = useMemo(() => {
-    return selectedBookings.reduce((sum, b) => {
-      const total = (b.grossRoomTotal || 0) + (b.serviceTotal || 0) + (b.hourlySurcharge || 0);
-      const bTx = transactions.filter(
-        (t) => t.status === 'active' && t.bookingId === b.id && t.method !== 'ota_debt'
-      );
-      let paid = 0;
-      if (bTx.length > 0) {
-        for (const t of bTx) {
-          if (
-            t.type === 'deposit' ||
-            t.type === 'payment' ||
-            t.type === 'reclassification_in' ||
-            t.type === 'internal_transfer_in'
-          ) {
-            paid += t.amount || 0;
-          } else if (
-            t.type === 'refund' ||
-            t.type === 'reclassification_out' ||
-            t.type === 'internal_transfer_out'
-          ) {
-            paid -= t.amount || 0;
-          }
-        }
-      } else {
-        paid = (b.depositPaid || 0) + (b.guestPaid || 0);
-      }
-      const ota = getBookingFinancialSummary(b).otaPendingDebt || 0;
-      return sum + Math.max(0, total - Math.max(0, paid) - ota);
-    }, 0);
+    return calculateBookingPaymentSummary(selectedBookings, transactions).remaining;
   }, [selectedBookings, transactions]);
 
   const displayCode =

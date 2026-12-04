@@ -1,0 +1,188 @@
+{
+  "meta": {
+    "description": "Representative accounting edge cases for payment calculation & group allocation",
+    "accountingLockDate": "2026-10-31"
+  },
+  "cases": {
+    "duplicateTxId": {
+      "bookingId": "bk_dup",
+      "totalAmount": 1000000,
+      "txs": [
+        {
+          "id": "tx_1",
+          "bookingId": "bk_dup",
+          "type": "payment",
+          "direction": "in",
+          "amount": 400000,
+          "method": "cash",
+          "date": "2026-12-01",
+          "status": "active"
+        },
+        {
+          "id": "tx_1",
+          "bookingId": "bk_dup",
+          "type": "payment",
+          "direction": "in",
+          "amount": 400000,
+          "method": "cash",
+          "date": "2026-12-01",
+          "status": "active"
+        }
+      ],
+      "expectedPaid": 400000,
+      "expectedRemaining": 600000
+    },
+    "refundAndReversal": {
+      "bookingId": "bk_ref",
+      "totalAmount": 1000000,
+      "txs": [
+        {
+          "id": "tx_r1",
+          "bookingId": "bk_ref",
+          "type": "deposit",
+          "direction": "in",
+          "amount": 500000,
+          "method": "bank_transfer",
+          "date": "2026-12-01",
+          "status": "active"
+        },
+        {
+          "id": "tx_r2",
+          "bookingId": "bk_ref",
+          "type": "payment",
+          "direction": "in",
+          "amount": 500000,
+          "method": "cash",
+          "date": "2026-12-02",
+          "status": "active"
+        },
+        {
+          "id": "tx_r3",
+          "bookingId": "bk_ref",
+          "type": "refund",
+          "direction": "out",
+          "amount": 200000,
+          "method": "cash",
+          "date": "2026-12-02",
+          "status": "active"
+        },
+        {
+          "id": "tx_r4",
+          "bookingId": "bk_ref",
+          "type": "reversal",
+          "direction": "out",
+          "amount": 100000,
+          "method": "cash",
+          "date": "2026-12-02",
+          "status": "active"
+        }
+      ],
+      "expectedPaid": 700000,
+      "expectedRemaining": 300000
+    },
+    "reclassificationAndVoid": {
+      "bookingId": "bk_reclass",
+      "totalAmount": 1500000,
+      "txs": [
+        {
+          "id": "tx_c1",
+          "bookingId": "bk_reclass",
+          "type": "payment",
+          "direction": "in",
+          "amount": 500000,
+          "method": "cash",
+          "date": "2026-12-01",
+          "status": "active"
+        },
+        {
+          "id": "tx_c2",
+          "bookingId": "bk_reclass",
+          "type": "reclassification_out",
+          "direction": "out",
+          "amount": 500000,
+          "method": "cash",
+          "date": "2026-12-01",
+          "status": "active"
+        },
+        {
+          "id": "tx_c3",
+          "bookingId": "bk_reclass",
+          "type": "reclassification_in",
+          "direction": "in",
+          "amount": 500000,
+          "method": "bank_transfer",
+          "date": "2026-12-01",
+          "status": "active"
+        },
+        {
+          "id": "tx_c4",
+          "bookingId": "bk_reclass",
+          "type": "payment",
+          "direction": "in",
+          "amount": 300000,
+          "method": "card",
+          "date": "2026-12-01",
+          "status": "voided_by_undo"
+        }
+      ],
+      "expectedPaid": 500000,
+      "expectedRemaining": 1000000
+    },
+    "otaDebtAndDeskMix": {
+      "bookingId": "bk_ota",
+      "source": "ota",
+      "paymentMethod": "ota_debt",
+      "otaSettlementStatus": "unsettled",
+      "grossRoomTotal": 1927800,
+      "serviceTotal": 20000,
+      "otaReceivableAmount": 1927800,
+      "txs": [
+        {
+          "id": "tx_o1",
+          "bookingId": "bk_ota",
+          "type": "payment",
+          "direction": "in",
+          "amount": 20000,
+          "method": "cash",
+          "date": "2026-12-01",
+          "status": "active"
+        },
+        {
+          "id": "tx_o2",
+          "bookingId": "bk_ota",
+          "type": "payment",
+          "direction": "in",
+          "amount": 1927800,
+          "method": "ota_debt",
+          "date": "2026-12-01",
+          "status": "active"
+        }
+      ],
+      "expectedPaid": 20000,
+      "expectedOtaDebt": 1927800,
+      "expectedRemaining": 0
+    },
+    "postCheckoutAdjustmentAndLockedPeriod": {
+      "bookingId": "bk_postco",
+      "status": "checked_out",
+      "checkIn": "2026-10-25",
+      "checkOut": "2026-10-28",
+      "grossRoomTotal": 1200000,
+      "serviceTotal": 150000,
+      "txs": [
+        {
+          "id": "tx_p1",
+          "bookingId": "bk_postco",
+          "type": "payment",
+          "direction": "in",
+          "amount": 1200000,
+          "method": "bank_transfer",
+          "date": "2026-10-28",
+          "status": "active"
+        }
+      ],
+      "expectedPaid": 1200000,
+      "expectedRemaining": 150000
+    }
+  }
+}

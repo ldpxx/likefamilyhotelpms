@@ -43,7 +43,9 @@ import {
 import {
   addDays,
   buildDailyRates,
+  calculateBookingPaymentSummary,
   calculateHourlyRoomTotal,
+  deduplicateTransactions,
   diffDays,
   formatCurrency,
   formatDateTimeVN,
@@ -376,13 +378,15 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
   };
   const siblingCodeSet = useMemo(() => new Set(groupSiblings.map((b) => b.bookingCode)), [groupSiblings]);
 
-  const scopeTransactions = useMemo(
-    () =>
-      transactions
-        .filter((t) => (t.bookingId ? siblingIdSet.has(t.bookingId) : false))
-        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
-    [transactions, siblingIdSet]
-  );
+  const scopeTransactions = useMemo(() => {
+    const gId = rootBooking?.groupId || '';
+    const filtered = transactions.filter(
+      (t) => (t.bookingId ? siblingIdSet.has(t.bookingId) : Boolean(gId && t.groupId === gId))
+    );
+    return deduplicateTransactions(filtered).sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+  }, [transactions, siblingIdSet, rootBooking?.groupId]);
 
   const scopePostAdjustments = useMemo(
     () =>
@@ -449,22 +453,17 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
       scopeTransactions.filter((t) => t.bookingId === b.id)
     )
   );
-  const scopeTotalAmount = scopeFinSummaries.reduce((s, f) => s + f.totalBill, 0);
-  const scopeTotalPaid = scopeFinSummaries.reduce((s, f) => s + f.guestPaidAtHotel, 0);
-  const scopeOtaReceivable = scopeFinSummaries.reduce((s, f) => s + f.otaReceivableAmount, 0);
-  const scopeOtaPendingDebt = scopeFinSummaries.reduce((s, f) => s + f.otaPendingDebt, 0);
+  const groupPaySummary = calculateBookingPaymentSummary(metricsScope, scopeTransactions);
+  const scopeTotalAmount = groupPaySummary.totalAmount;
+  const scopeTotalPaid = groupPaySummary.paid;
+  const scopeOtaReceivable = groupPaySummary.otaReceivable;
+  const scopeOtaPendingDebt = groupPaySummary.otaPendingDebt;
   const scopeHasOtaCollect = scopeFinSummaries.some(
     (f) => f.isOtaCollect && f.otaReceivableAmount > 0
   );
   const scopeIsOtaSettled = scopeHasOtaCollect && scopeOtaPendingDebt === 0;
-  const scopeTotalBalance = Math.max(
-    0,
-    scopeFinSummaries.reduce((s, f) => s + f.rawGuestBalanceAtHotel, 0)
-  );
-  const hasGroupImbalance =
-    isMultiRoomGroup &&
-    scopeFinSummaries.some((f) => f.rawGuestBalanceAtHotel < 0) &&
-    scopeFinSummaries.some((f) => f.rawGuestBalanceAtHotel > 0);
+  const scopeTotalBalance = groupPaySummary.remaining;
+  const hasGroupImbalance = groupPaySummary.hasImbalance;
 
   const currentBookingFin = getBookingFinancialSummary(
     booking,
@@ -537,8 +536,8 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
 
   const vietQrUrl = buildVietQrUrl({
     bankAccount: hotelConfig.bankAccount,
-    amount: Math.max(0, payAmount || guestBalance),
-    addInfo: `THANH TOAN ${booking.bookingCode} P${booking.roomNumber}`,
+    amount: Math.max(0, payAmount || effectivePayTargetBalance),
+    addInfo: `THANH TOAN ${isGroupPayMode ? headerCode : `${booking.bookingCode} P${booking.roomNumber}`}`,
   });
 
   // --- Action Handlers ---

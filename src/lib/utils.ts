@@ -240,20 +240,40 @@ export function isBookingOtaCollect(b: Booking): boolean {
   );
 }
 
+export function deduplicateTransactions(txs: Transaction[]): Transaction[] {
+  const map = new Map<string, Transaction>();
+  for (const tx of txs) {
+    if (!tx || !tx.id) continue;
+    map.set(tx.id, tx);
+  }
+  return Array.from(map.values());
+}
+
 export function computeNetGuestPaidFromTransactions(txs: Transaction[]): {
   hasPaymentTxs: boolean;
   netPaid: number;
   depositPaid: number;
   guestPaid: number;
 } {
+  const deduped = deduplicateTransactions(txs);
   let hasPaymentTxs = false;
   let depositIn = 0;
   let guestIn = 0;
   let totalOut = 0;
 
-  for (const tx of txs) {
+  for (const tx of deduped) {
     if (!tx || tx.status === 'voided_by_undo') continue;
-    if (tx.type === 'ota_payout' || tx.type === 'expense') continue;
+    if (
+      tx.type === 'ota_payout' ||
+      tx.type === 'expense' ||
+      tx.type === 'cancellation_fee' ||
+      tx.type === 'void_receipt_entry' ||
+      tx.type === 'post_checkout_adjustment' ||
+      tx.type === 'reclassification_in' ||
+      tx.type === 'reclassification_out'
+    ) {
+      continue;
+    }
     if (tx.method === 'ota_debt') continue;
 
     hasPaymentTxs = true;
@@ -311,22 +331,11 @@ export function getBookingFinancialSummary(
   let guestPaidAtHotel = depositPaid + guestPaid;
 
   if (bookingTransactions !== undefined) {
+    // Single Source of Truth: compute strictly from deduplicated transactions (never double-count cache fields)
     const txCalc = computeNetGuestPaidFromTransactions(bookingTransactions);
-    if (txCalc.hasPaymentTxs) {
-      // Preserve seeded depositPaid if no explicit deposit transaction doc exists in transactions
-      const preservedDeposit =
-        txCalc.depositPaid === 0 && (b.depositPaid || 0) > 0 && !isOtaCollect
-          ? Math.round(b.depositPaid || 0)
-          : txCalc.depositPaid;
-      depositPaid = preservedDeposit;
-      guestPaid = txCalc.guestPaid;
-      guestPaidAtHotel = preservedDeposit + txCalc.guestPaid;
-    } else if (isOtaCollect && b.otaSettlementStatus === 'settled') {
-      // GoHost migrated settled OTA bookings without desk payment transactions had 0 paid at desk
-      depositPaid = 0;
-      guestPaid = 0;
-      guestPaidAtHotel = 0;
-    }
+    depositPaid = txCalc.depositPaid;
+    guestPaid = txCalc.guestPaid;
+    guestPaidAtHotel = txCalc.netPaid;
   } else if (typeof b.paidAmount === 'number') {
     guestPaidAtHotel = Math.max(0, Math.round(b.paidAmount));
   }
@@ -379,6 +388,170 @@ export function getBookingFinancialSummary(
 
 export function getBookingGuestBalance(b: Booking, bookingTransactions?: Transaction[]): number {
   return getBookingFinancialSummary(b, bookingTransactions).guestBalanceAtHotel;
+}
+
+export interface RoomPaymentSummary {
+  bookingId: string;
+  roomNumber: string;
+  totalAmount: number;
+  otaReceivable: number;
+  otaPendingDebt: number;
+  paid: number;
+  depositPaid: number;
+  guestPaid: number;
+  rawBalance: number;
+  remaining: number;
+  overpaid: number;
+}
+
+export interface GroupPaymentSummary {
+  dedupedTransactions: Transaction[];
+  rooms: RoomPaymentSummary[];
+  byBookingId: Record<string, RoomPaymentSummary>;
+  totalAmount: number;
+  otaReceivable: number;
+  otaPendingDebt: number;
+  paid: number;
+  rawBalance: number;
+  remaining: number;
+  overpaid: number;
+  hasImbalance: boolean;
+}
+
+/**
+ * Single Source of Truth for single-room and group payment calculations.
+ * Deduplicates transactions by tx.id and derives paid/remaining/overpaid strictly
+ * from real transactions (never double-counting cached booking.paidAmount/depositPaid).
+ */
+export function calculateBookingPaymentSummary(
+  bookings: Booking[],
+  allTransactions: Transaction[]
+): GroupPaymentSummary {
+  const deduped = deduplicateTransactions(allTransactions);
+  const nonCancelled = bookings.filter((b) => b.status !== 'cancelled' && b.status !== 'no_show');
+  const scope = nonCancelled.length > 0 ? nonCancelled : bookings;
+  const groupIdSet = new Set(scope.map((b) => b.groupId).filter(Boolean) as string[]);
+
+  const rooms: RoomPaymentSummary[] = [];
+  const byBookingId: Record<string, RoomPaymentSummary> = {};
+
+  for (const b of scope) {
+    const bTxs = deduped.filter((t) => t.bookingId === b.id);
+    const fin = getBookingFinancialSummary(b, bTxs);
+    const roomSummary: RoomPaymentSummary = {
+      bookingId: b.id,
+      roomNumber: b.roomNumber,
+      totalAmount: fin.totalBill,
+      otaReceivable: fin.otaReceivableAmount,
+      otaPendingDebt: fin.otaPendingDebt,
+      paid: fin.guestPaidAtHotel,
+      depositPaid: fin.depositPaid,
+      guestPaid: fin.guestPaid,
+      rawBalance: fin.rawGuestBalanceAtHotel,
+      remaining: Math.max(0, fin.rawGuestBalanceAtHotel),
+      overpaid: Math.max(0, -fin.rawGuestBalanceAtHotel),
+    };
+    rooms.push(roomSummary);
+    byBookingId[b.id] = roomSummary;
+  }
+
+  const unattributedTxs = deduped.filter(
+    (t) => t.groupId && groupIdSet.has(t.groupId) && !t.bookingId
+  );
+  const unattributedPaid = computeNetGuestPaidFromTransactions(unattributedTxs).netPaid;
+
+  const totalAmount = rooms.reduce((s, r) => s + r.totalAmount, 0);
+  const otaReceivable = rooms.reduce((s, r) => s + r.otaReceivable, 0);
+  const otaPendingDebt = rooms.reduce((s, r) => s + r.otaPendingDebt, 0);
+  const paid = rooms.reduce((s, r) => s + r.paid, 0) + unattributedPaid;
+  const rawBalance = Math.round(totalAmount - otaReceivable - paid);
+  const remaining = Math.max(0, rawBalance);
+  const overpaid = Math.max(0, -rawBalance);
+  const hasImbalance =
+    rooms.length > 1 && rooms.some((r) => r.overpaid > 0) && rooms.some((r) => r.remaining > 0);
+
+  return {
+    dedupedTransactions: deduped,
+    rooms,
+    byBookingId,
+    totalAmount,
+    otaReceivable,
+    otaPendingDebt,
+    paid,
+    rawBalance,
+    remaining,
+    overpaid,
+    hasImbalance,
+  };
+}
+
+/**
+ * Smart Hot-State wrapper around calculateBookingPaymentSummary (0 extra Firestore reads).
+ * - If ANY transaction in hotTransactions matches the booking(s) or their groupId, computes
+ *   strictly from those deduplicated real transactions (avoiding stale depositPaid/paidAmount double-count).
+ * - If ZERO transactions exist in hotTransactions for this booking/group (e.g. historical stay > 14 days),
+ *   falls back to cached booking.paidAmount while still computing net group balance before clamping >= 0.
+ */
+export function calculateBookingPaymentSummaryWithFallback(
+  bookings: Booking[],
+  hotTransactions: Transaction[]
+): GroupPaymentSummary {
+  const nonCancelled = bookings.filter((b) => b.status !== 'cancelled' && b.status !== 'no_show');
+  const scope = nonCancelled.length > 0 ? nonCancelled : bookings;
+  const idSet = new Set(scope.map((b) => b.id));
+  const groupIdSet = new Set(scope.map((b) => b.groupId).filter(Boolean) as string[]);
+
+  const deduped = deduplicateTransactions(hotTransactions);
+  const matchedHot = deduped.filter(
+    (t) => (t.bookingId && idSet.has(t.bookingId)) || (t.groupId && groupIdSet.has(t.groupId))
+  );
+
+  if (matchedHot.length > 0) {
+    return calculateBookingPaymentSummary(scope, matchedHot);
+  }
+
+  // Historical fallback (outside Hot State window): use cached paidAmount without clamping individual rooms
+  const rooms: RoomPaymentSummary[] = [];
+  const byBookingId: Record<string, RoomPaymentSummary> = {};
+  for (const b of scope) {
+    const fin = getBookingFinancialSummary(b); // undefined transactions => uses paidAmount / depositPaid+guestPaid
+    const roomSummary: RoomPaymentSummary = {
+      bookingId: b.id,
+      roomNumber: b.roomNumber,
+      totalAmount: fin.totalBill,
+      otaReceivable: fin.otaReceivableAmount,
+      otaPendingDebt: fin.otaPendingDebt,
+      paid: fin.guestPaidAtHotel,
+      depositPaid: fin.depositPaid,
+      guestPaid: fin.guestPaid,
+      rawBalance: fin.rawGuestBalanceAtHotel,
+      remaining: Math.max(0, fin.rawGuestBalanceAtHotel),
+      overpaid: Math.max(0, -fin.rawGuestBalanceAtHotel),
+    };
+    rooms.push(roomSummary);
+    byBookingId[b.id] = roomSummary;
+  }
+
+  const totalAmount = rooms.reduce((s, r) => s + r.totalAmount, 0);
+  const otaReceivable = rooms.reduce((s, r) => s + r.otaReceivable, 0);
+  const otaPendingDebt = rooms.reduce((s, r) => s + r.otaPendingDebt, 0);
+  const paid = rooms.reduce((s, r) => s + r.paid, 0);
+  const rawBalance = Math.round(totalAmount - otaReceivable - paid);
+
+  return {
+    dedupedTransactions: [],
+    rooms,
+    byBookingId,
+    totalAmount,
+    otaReceivable,
+    otaPendingDebt,
+    paid,
+    rawBalance,
+    remaining: Math.max(0, rawBalance),
+    overpaid: Math.max(0, -rawBalance),
+    hasImbalance:
+      rooms.length > 1 && rooms.some((r) => r.overpaid > 0) && rooms.some((r) => r.remaining > 0),
+  };
 }
 
 export function getDefaultPermissionsForRole(role: StaffRole): StaffPermissions {

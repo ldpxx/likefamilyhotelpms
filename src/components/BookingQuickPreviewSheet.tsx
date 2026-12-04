@@ -21,10 +21,9 @@ import {
 import { usePms } from '../context/PmsContext';
 import type { Booking } from '../types/pms';
 import {
+  calculateBookingPaymentSummaryWithFallback,
   formatCurrency,
   formatShortDate,
-  getBookingFinancialSummary,
-  getBookingGuestBalance,
   getSourceLabel,
   getStatusLabel,
 } from '../lib/utils';
@@ -47,7 +46,7 @@ export const BookingQuickPreviewSheet: React.FC<BookingQuickPreviewSheetProps> =
   onClose,
   onOpenDetail,
 }) => {
-  const { bookings, groups, hotelConfig, actor, notify, ensureGroupsLoaded } = usePms();
+  const { bookings, groups, transactions, hotelConfig, actor, notify, ensureGroupsLoaded } = usePms();
   const booking = bookings.find((b) => b.id === bookingId);
 
   useEffect(() => {
@@ -143,22 +142,11 @@ export const BookingQuickPreviewSheet: React.FC<BookingQuickPreviewSheetProps> =
   );
   const metricsScope = nonCancelled.length > 0 ? nonCancelled : groupSiblings;
 
-  const totalAmount = metricsScope.reduce(
-    (s, b) => s + getBookingFinancialSummary(b).totalBill,
-    0
-  );
-  const totalPaid = metricsScope.reduce(
-    (s, b) => s + getBookingFinancialSummary(b).guestPaidAtHotel,
-    0
-  );
-  const totalOtaPending = metricsScope.reduce(
-    (s, b) => s + getBookingFinancialSummary(b).otaPendingDebt,
-    0
-  );
-  const totalBalance = Math.max(
-    0,
-    metricsScope.reduce((s, b) => s + Math.max(0, getBookingGuestBalance(b)), 0)
-  );
+  const groupPaySummary = calculateBookingPaymentSummaryWithFallback(metricsScope, transactions);
+  const totalAmount = groupPaySummary.totalAmount;
+  const totalPaid = groupPaySummary.paid;
+  const totalOtaPending = groupPaySummary.otaPendingDebt;
+  const totalBalance = groupPaySummary.remaining;
   const totalGuests = metricsScope.reduce((s, b) => s + Math.max(1, b.occupantCount || 1), 0);
   const totalDeposit = metricsScope.reduce((s, b) => s + (b.depositPaid || 0), 0);
 

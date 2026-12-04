@@ -22,6 +22,7 @@ import { usePms } from '../context/PmsContext';
 import type { Booking, Room } from '../types/pms';
 import {
   addDays,
+  calculateBookingPaymentSummaryWithFallback,
   diffDays,
   formatCurrency,
   formatDateVN,
@@ -70,7 +71,17 @@ export const TimelineCalendarView: React.FC<TimelineCalendarViewProps> = ({
   onOpenMobileMenu,
   onOpenNewBooking,
 }) => {
-  const { activeRooms: rooms, roomTypes, bookings, maintenances, loadBookingsWindow } = usePms();
+  const { activeRooms: rooms, roomTypes, bookings, maintenances, transactions, loadBookingsWindow } = usePms();
+  const getHotBookingBalance = (b: Booking) => {
+    const scope = b.groupId ? bookings.filter((x) => x.groupId === b.groupId) : [b];
+    const sum = calculateBookingPaymentSummaryWithFallback(scope, transactions);
+    return sum.byBookingId[b.id]?.remaining ?? sum.remaining;
+  };
+  const getHotBookingPaid = (b: Booking) => {
+    const scope = b.groupId ? bookings.filter((x) => x.groupId === b.groupId) : [b];
+    const sum = calculateBookingPaymentSummaryWithFallback(scope, transactions);
+    return sum.byBookingId[b.id]?.paid ?? sum.paid;
+  };
   const today = todayISO();
 
   const [isMobile, setIsMobile] = useState<boolean>(() =>
@@ -1266,7 +1277,7 @@ export const TimelineCalendarView: React.FC<TimelineCalendarViewProps> = ({
                               if (endH <= startH) return null;
                               const leftPx = (startH / 24) * totalTrackW;
                               const widthPx = Math.max(48, ((endH - startH) / 24) * totalTrackW);
-                              const isPaidFull = getBookingGuestBalance(b) <= 0;
+                              const isPaidFull = getHotBookingBalance(b) <= 0;
 
                               return (
                                 <div
@@ -1662,8 +1673,8 @@ export const TimelineCalendarView: React.FC<TimelineCalendarViewProps> = ({
                                     : clampedEnd * colWidth + colWidth * 0.45;
                                 const widthPx = Math.max(colWidth * 0.6, rightPx - leftPx);
 
-                                const paidTotal = (b.depositPaid || 0) + (b.guestPaid || 0);
-                                const balance = getBookingGuestBalance(b);
+                                const paidTotal = getHotBookingPaid(b);
+                                const balance = getHotBookingBalance(b);
                                 const isPaidFull = balance <= 0;
                                 const isPartiallyPaid = !isPaidFull && paidTotal > 0;
 
@@ -1824,14 +1835,14 @@ export const TimelineCalendarView: React.FC<TimelineCalendarViewProps> = ({
               /{' '}
               <span
                 className={
-                  getBookingGuestBalance(hoveredInfo.booking) > 0
+                  getHotBookingBalance(hoveredInfo.booking) > 0
                     ? 'text-[#B45309] font-semibold'
                     : 'text-[#0F5132] font-semibold'
                 }
               >
-                {getBookingGuestBalance(hoveredInfo.booking) <= 0
+                {getHotBookingBalance(hoveredInfo.booking) <= 0
                   ? 'Đã TT'
-                  : formatCurrency(getBookingGuestBalance(hoveredInfo.booking))}
+                  : formatCurrency(getHotBookingBalance(hoveredInfo.booking))}
               </span>
             </div>
           </div>

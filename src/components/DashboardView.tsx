@@ -23,6 +23,7 @@ import type { Booking } from '../types/pms';
 import {
   addDays,
   diffDays,
+  calculateBookingPaymentSummaryWithFallback,
   formatCurrency,
   formatDateVN,
   formatShortDate,
@@ -233,8 +234,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   }, [bookings, today]);
 
   const activeQueueList = queues[queueTab];
+  const getHotQueueBal = (b: Booking) => {
+    const scope = b.groupId ? bookings.filter((x) => x.groupId === b.groupId) : [b];
+    const sum = calculateBookingPaymentSummaryWithFallback(scope, transactions);
+    return sum.byBookingId[b.id]?.remaining ?? sum.remaining;
+  };
   const activeQueueReceivable = activeQueueList.reduce(
-    (s, b) => s + Math.max(0, getBookingGuestBalance(b)),
+    (s, b) => s + Math.max(0, getHotQueueBal(b)),
     0
   );
 
@@ -613,7 +619,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 activeQueueList.map((b) => {
                   const total =
                     (b.grossRoomTotal || 0) + (b.serviceTotal || 0) + (b.hourlySurcharge || 0);
-                  const bal = Math.max(0, getBookingGuestBalance(b));
+                  const bal = Math.max(0, getHotQueueBal(b));
                   return (
                     <tr
                       key={b.id}

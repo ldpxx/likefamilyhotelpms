@@ -2693,6 +2693,7 @@ export async function recordTransaction(params: {
       batch.update(doc(db, 'bookings', params.booking.id), {
         depositPaid: nextPaid.depositPaid,
         guestPaid: nextPaid.guestPaid,
+        paidAmount: nextPaid.depositPaid + nextPaid.guestPaid,
         updatedAt: now,
       });
     }
@@ -2871,6 +2872,7 @@ export async function rebalanceGroupPayments(params: {
     batch.update(doc(db, 'bookings', st.booking.id), {
       depositPaid: st.depositPaid,
       guestPaid: st.guestPaid,
+      paidAmount: st.depositPaid + st.guestPaid,
       updatedAt: now,
     });
   }
@@ -3083,6 +3085,7 @@ export async function recordGroupTransaction(params: {
       batch.update(doc(db, 'bookings', st.booking.id), {
         depositPaid: st.depositPaid,
         guestPaid: st.guestPaid,
+        paidAmount: st.depositPaid + st.guestPaid,
         updatedAt: now,
       });
     }

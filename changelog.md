@@ -7,6 +7,26 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.3] - 04/12/2026 (Đồng bộ 5 màn hình danh sách & Tái cấu trúc `Báo cáo` (7 mục) + `Tài chính` (7 mục))
+
+### Added
+- `src/lib/utils.ts`: bổ sung `calculateBookingPaymentSummaryWithFallback(bookings, hotTransactions)` dùng chung Hot State (`0` Firestore Reads phát sinh thêm) và chỉ fallback `paidAmount` khi không có giao dịch trong Hot State.
+- `src/components/ReportsSuiteView.tsx` & `src/components/FinanceSuiteView.tsx` & `src/App.tsx`: tách menu Sidebar thành 2 phân hệ độc lập **`Báo cáo` (7 mục)** (`Tổng quan`, `Doanh thu` với 2 chế độ `Báo cáo doanh thu theo ngày` / `Chi tiết đặt phòng`, `Vận hành`, `Tài chính`, `Thanh toán`, `Báo cáo tháng`, `Dịch vụ`) và **`Tài chính` (7 mục)** (`Tổng quan`, `Thanh toán`, `Công nợ`, `Phiếu thu`, `Chi phí`, `Chi phí định kỳ`, `Hóa đơn điện tử`).
+- `scripts/qa_reports_finance_sync_emulator.mjs`: kiểm thử Playwright Emulator (`ALL_REPORTS_FINANCE_SUITE_TESTS_PASSED`, `novDiff: 0` `89.505.797đ`, `LIK00848` khớp 100%, Mobile `0px` overflow, `0` lỗi console). Đã deploy Production (`https://likefamilypms.web.app`).
+
+### Changed
+- `BookingQuickPreviewSheet.tsx`, `BookingsAndGroupsView.tsx`, `TimelineCalendarView.tsx`, `RoomGridView.tsx`, `DashboardView.tsx`: đồng bộ toàn bộ qua `calculateBookingPaymentSummaryWithFallback` và bổ sung `ensureGroupsLoaded()` ở tab *Khách đoàn*.
+
+## [2.2.3] - 04/12/2026 (Sửa lỗi Logic Thanh Toán Đoàn `LIK00848` & Thống nhất 1 Nguồn Sự Thật)
+
+### Fixed
+- `src/lib/utils.ts`: xây dựng `deduplicateTransactions` và `calculateBookingPaymentSummary(bookings, allTransactions)` khử trùng lặp theo `tx.id` và tính `paid` / `remaining` / `overpaid` thuần túy từ `transactions` thật (loại bỏ lỗi `preservedDeposit` cộng đúp `depositPaid` gây lệch 3 con số ở `LIK00848`).
+- `src/components/BookingDetailModal.tsx` & `src/components/PrintableFormModal.tsx`: dùng chung `calculateBookingPaymentSummary` cho Tab Chi tiết, Tab Thanh toán, Phiếu thanh toán & mã `VietQR` (sửa `vietQrUrl` trong `BookingDetailModal` lấy đúng `scopeTotalBalance` khi ở chế độ `Cả đoàn`).
+- `src/lib/pmsActions.ts`: đồng bộ ghi `paidAmount` trên `bookings` trong `recordTransaction`, `rebalanceGroupPayments` và `recordGroupTransaction`.
+
+### Added
+- `tests/fixtures/payment-group/` (`lik00848.json`, `edge_cases.json`, `README.md`), `scripts/test_payment_summary_offline.mjs` (**7/7 PASS**), `scripts/qa_v223_payment_group_emulator.mjs` (`ALL_V223_PAYMENT_QA_PASSED`, có khóa chặn Production) và `PAYMENT_QA_REPORT_v2.2.3.md`. Đã deploy Production (`https://likefamilypms.web.app`).
+
 ## [2.2.2] - 04/12/2026 (Tối ưu Reads/Writes `updateBookingStaySchedule` & Delta Occupancy)
 
 ### Changed

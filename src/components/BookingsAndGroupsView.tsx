@@ -39,10 +39,10 @@ import {
 } from '../types/pms';
 import {
   addDays,
+  calculateBookingPaymentSummaryWithFallback,
   diffDays,
   formatCurrency,
   formatDateVN,
-  getBookingGuestBalance,
   getCancellationTypeLabel,
   getSourceLabel,
   getStatusLabel,
@@ -90,12 +90,26 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
     rooms,
     groups,
     guests,
+    transactions,
     customerGroups,
     isAdmin,
     actor,
     notify,
+    ensureGroupsLoaded,
   } = usePms();
   const [subTab, setSubTab] = useState<'bookings' | 'groups' | 'asm_guests'>('bookings');
+
+  useEffect(() => {
+    if (subTab === 'groups') {
+      void ensureGroupsLoaded();
+    }
+  }, [subTab, ensureGroupsLoaded]);
+
+  const getHotBookingBalance = (b: Booking) => {
+    const scope = b.groupId ? bookings.filter((x) => x.groupId === b.groupId) : [b];
+    const sum = calculateBookingPaymentSummaryWithFallback(scope, transactions);
+    return sum.byBookingId[b.id]?.remaining ?? sum.remaining;
+  };
 
   // Tab 1: Bookings multi-filter & sort state
   const [searchText, setSearchText] = useState('');
@@ -207,7 +221,7 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
         if (rentalModeFilter === 'daily' && (isHourly || isMonthly)) return false;
       }
       if (bookingPaymentFilter !== 'all') {
-        const rem = Math.max(0, getBookingGuestBalance(b));
+        const rem = Math.max(0, getHotBookingBalance(b));
         if (bookingPaymentFilter === 'unpaid' && !(rem > 0)) return false;
         if (bookingPaymentFilter === 'paid' && rem !== 0) return false;
       }
@@ -297,7 +311,7 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
         return c !== 0 ? c : compareNewest(a, b);
       }
       if (bookingSort === 'balance_desc') {
-        const diff = Math.max(0, getBookingGuestBalance(b)) - Math.max(0, getBookingGuestBalance(a));
+        const diff = Math.max(0, getHotBookingBalance(b)) - Math.max(0, getHotBookingBalance(a));
         return diff !== 0 ? diff : compareNewest(a, b);
       }
       return compareNewest(a, b);
@@ -649,7 +663,7 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
         if (rentalModeFilter === 'daily' && (isHourly || isMonthly)) return false;
       }
       if (bookingPaymentFilter !== 'all') {
-        const rem = Math.max(0, getBookingGuestBalance(b));
+        const rem = Math.max(0, getHotBookingBalance(b));
         if (bookingPaymentFilter === 'unpaid' && !(rem > 0)) return false;
         if (bookingPaymentFilter === 'paid' && rem !== 0) return false;
       }
@@ -743,18 +757,13 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
         );
         const hasInHouse = activeGroupBookings.some((b) => b.status === 'in_house');
         const hasReserved = activeGroupBookings.some((b) => b.status === 'reserved');
-        const totalGross = activeGroupBookings.reduce(
-          (s, b) => s + (b.grossRoomTotal || 0) + (b.serviceTotal || 0) + (b.hourlySurcharge || 0),
-          0
+        const groupPaySummary = calculateBookingPaymentSummaryWithFallback(
+          activeGroupBookings,
+          transactions
         );
-        const totalPaid = activeGroupBookings.reduce(
-          (s, b) => s + (b.depositPaid || 0) + (b.guestPaid || 0),
-          0
-        );
-        const balance = Math.max(
-          0,
-          activeGroupBookings.reduce((s, b) => s + Math.max(0, getBookingGuestBalance(b)), 0)
-        );
+        const totalGross = groupPaySummary.totalAmount;
+        const totalPaid = groupPaySummary.paid;
+        const balance = groupPaySummary.remaining;
         const reservedCount = activeGroupBookings.filter((b) => b.status === 'reserved').length;
         const cis = activeGroupBookings.map((b) => b.checkIn).filter(Boolean).sort();
         const cos = activeGroupBookings.map((b) => b.checkOut).filter(Boolean).sort();
@@ -1352,7 +1361,7 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
                   </tr>
                 ) : (
                   displayedServerBookings.map((b) => {
-                    const balance = getBookingGuestBalance(b);
+                    const balance = getHotBookingBalance(b);
                     return (
                       <tr
                         key={b.id}
@@ -1520,7 +1529,7 @@ export const BookingsAndGroupsView: React.FC<BookingsAndGroupsViewProps> = ({
                         Còn lại:{' '}
                         {formatCurrency(
                           activeRows.reduce(
-                            (s, b) => s + Math.max(0, getBookingGuestBalance(b)),
+                            (s, b) => s + Math.max(0, getHotBookingBalance(b)),
                             0
                           )
                         )}

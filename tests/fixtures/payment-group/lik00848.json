@@ -1,0 +1,598 @@
+{
+  "meta": {
+    "source": "backups/pre_m2_m4_release_2026-12-03/core_data.json",
+    "productionReads": 0,
+    "anonymizedAt": "2026-12-03T18:31:48.793Z"
+  },
+  "groups": [
+    {
+      "bookingIds": [
+        "gh_LIK00848_R202",
+        "gh_LIK00848_R302",
+        "gh_LIK00848_R502",
+        "gh_LIK00848_R304"
+      ],
+      "groupCode": "LIK00848",
+      "createdBy": "LE DUC PHUONG",
+      "leaderPhone": "0900000848",
+      "groupName": "Đoàn QA 848 (LIK00848)",
+      "createdAt": "2026-11-25T09:21:00.000Z",
+      "billingMode": "master",
+      "id": "gh_grp_LIK00848",
+      "leaderName": "Khách QA Đoàn 848",
+      "sourceSystem": "gohost_2026"
+    }
+  ],
+  "bookings": [
+    {
+      "guestPaid": 0,
+      "primaryGuestId": "gh_gst_0005",
+      "status": "in_house",
+      "hasForeigner": false,
+      "guestStayCount": 1,
+      "occupantCount": 4,
+      "otaReceivableAmount": 0,
+      "createdBy": "LE DUC PHUONG",
+      "checkIn": "2026-11-29",
+      "depositPaid": 250000,
+      "otaCommissionAmount": 0,
+      "roomId": "room_202",
+      "actualCheckInAt": "2026-11-30T04:12:03.455Z",
+      "sourceSystem": "gohost_2026",
+      "bookingChainId": null,
+      "groupId": "gh_grp_LIK00848",
+      "hasPendingAsm": false,
+      "primaryGuestName": "Khách QA Đoàn 848",
+      "roomTypeName": "Phòng Đôi Không Ban Công",
+      "hasStayPermitAlert": false,
+      "services": [
+        {
+          "id": "srv_mx3bndfv_x3gt7m",
+          "catalogItemId": "svc_mx0eq4qv_7e0dhr",
+          "name": "Nước suối chai lớn",
+          "quantity": 2,
+          "unitPrice": 20000,
+          "total": 40000,
+          "businessDate": "2026-11-30",
+          "category": "drink",
+          "occurredAt": "2026-11-30T13:46:32.010Z",
+          "status": "active",
+          "addedAt": "2026-11-30T13:46:32.010Z",
+          "addedBy": "Like Family Hotel"
+        },
+        {
+          "id": "srv_mx3c1edc_gm1erl",
+          "catalogItemId": "svc_mx0eq4qv_7e0dhr",
+          "name": "Nước suối chai lớn",
+          "quantity": 7,
+          "unitPrice": 20000,
+          "total": 140000,
+          "businessDate": "2026-11-30",
+          "category": "drink",
+          "occurredAt": "2026-11-30T13:57:26.400Z",
+          "status": "active",
+          "addedAt": "2026-11-30T13:57:26.400Z",
+          "addedBy": "Like Family Hotel"
+        }
+      ],
+      "paidAmount": 250000,
+      "isReturningGuest": false,
+      "serviceTotal": 180000,
+      "grossRoomTotal": 4075000,
+      "nights": 13,
+      "roomTypeId": "rt_dbl_nobalk",
+      "bookingMode": "daily",
+      "sourceLabel": "Zalo",
+      "createdAt": "2026-11-25T09:21:00.000Z",
+      "updatedAt": "2026-11-30T13:57:26.400Z",
+      "groupName": "Đoàn QA 848 (LIK00848)",
+      "gohostBookingCode": "LIK00848",
+      "lastActionSnapshot": {
+        "prevState": {
+          "status": "reserved",
+          "actualCheckInAt": "2026-11-29T21:32:03.821Z",
+          "roomId": "room_202"
+        },
+        "action": "check_in"
+      },
+      "dailyRates": [
+        {
+          "date": "2026-11-29",
+          "rate": 313468
+        },
+        {
+          "date": "2026-11-30",
+          "rate": 313461
+        },
+        {
+          "date": "2026-12-01",
+          "rate": 313461
+        },
+        {
+          "date": "2026-12-02",
+          "rate": 313461
+        },
+        {
+          "date": "2026-12-03",
+          "rate": 313461
+        },
+        {
+          "date": "2026-12-04",
+          "rate": 313461
+        },
+        {
+          "date": "2026-12-05",
+          "rate": 313461
+        },
+        {
+          "date": "2026-12-06",
+          "rate": 313461
+        },
+        {
+          "date": "2026-12-07",
+          "rate": 313461
+        },
+        {
+          "date": "2026-12-08",
+          "rate": 313461
+        },
+        {
+          "date": "2026-12-09",
+          "rate": 313461
+        },
+        {
+          "date": "2026-12-10",
+          "rate": 313461
+        },
+        {
+          "date": "2026-12-11",
+          "rate": 313461
+        }
+      ],
+      "occupants": [
+        {
+          "occupantId": "occ_gh_LIK00848_R202_1",
+          "guestId": "gh_gst_0005",
+          "guestCategory": "vietnamese",
+          "fullName": "Khách Lưu Trú QA 202-1",
+          "phone": "0900000848",
+          "gender": "Khác",
+          "dob": "",
+          "nationality": "VN",
+          "idType": "cccd",
+          "idNumber": "0000002021",
+          "asmStatus": "not_applicable",
+          "isPrimary": true
+        }
+      ],
+      "floor": "Tầng 2",
+      "checkOutTime": "12:00",
+      "otaSettlementStatus": "not_applicable",
+      "netRoomTotal": 4075000,
+      "id": "gh_LIK00848_R202",
+      "roomNumber": "202",
+      "bookingCode": "LIK00848-202",
+      "source": "zalo",
+      "actualCheckOutAt": null,
+      "hourlySurcharge": 0,
+      "balanceDue": 4005000,
+      "checkInTime": "14:00",
+      "primaryGuestPhone": "0900000848",
+      "depositResolutionStatus": "none",
+      "pendingDepositAmount": 0,
+      "checkOut": "2026-12-12",
+      "primaryGuestIdNumber": "000000000848",
+      "primaryGuestNormalizedName": "truong thuy vy",
+      "guestEmail": "qa848@example.test"
+    },
+    {
+      "roomTypeName": "Phòng Đôi Không Ban Công",
+      "serviceTotal": 0,
+      "hasPendingAsm": false,
+      "primaryGuestName": "Khách QA Đoàn 848",
+      "lastActionSnapshot": {
+        "prevState": {
+          "actualCheckInAt": "2026-11-29T21:32:04.662Z",
+          "status": "reserved",
+          "roomId": "room_302"
+        },
+        "action": "check_in"
+      },
+      "isReturningGuest": false,
+      "source": "zalo",
+      "groupId": "gh_grp_LIK00848",
+      "otaSettlementStatus": "not_applicable",
+      "checkOut": "2026-12-12",
+      "primaryGuestPhone": "0900000848",
+      "gohostBookingCode": "LIK00848",
+      "hasForeigner": false,
+      "depositResolutionStatus": "none",
+      "primaryGuestIdNumber": "000000000848",
+      "bookingCode": "LIK00848-304",
+      "occupants": [
+        {
+          "occupantId": "occ_gh_LIK00848_R304_1",
+          "guestId": "gh_gst_0005",
+          "guestCategory": "vietnamese",
+          "fullName": "Khách Lưu Trú QA 302-1",
+          "phone": "0900000848",
+          "gender": "Khác",
+          "dob": "",
+          "nationality": "VN",
+          "idType": "cccd",
+          "idNumber": "0000003021",
+          "asmStatus": "not_applicable",
+          "isPrimary": true
+        }
+      ],
+      "actualCheckInAt": "2026-11-30T11:21:00.801Z",
+      "checkIn": "2026-11-30",
+      "paidAmount": 250000,
+      "id": "gh_LIK00848_R304",
+      "pendingDepositAmount": 0,
+      "sourceSystem": "gohost_2026",
+      "groupName": "Đoàn QA 848 (LIK00848)",
+      "checkInTime": "14:00",
+      "roomTypeId": "rt_dbl_nobalk",
+      "occupantCount": 4,
+      "grossRoomTotal": 4075044,
+      "hourlySurcharge": 0,
+      "netRoomTotal": 4075044,
+      "services": [],
+      "primaryGuestNormalizedName": "truong thuy vy",
+      "nights": 12,
+      "updatedAt": "2026-11-30T11:21:00.801Z",
+      "createdAt": "2026-11-25T09:21:00.000Z",
+      "actualCheckOutAt": null,
+      "otaReceivableAmount": 0,
+      "depositPaid": 250000,
+      "dailyRates": [
+        {
+          "date": "2026-11-30",
+          "rate": 339587
+        },
+        {
+          "date": "2026-12-01",
+          "rate": 339587
+        },
+        {
+          "date": "2026-12-02",
+          "rate": 339587
+        },
+        {
+          "date": "2026-12-03",
+          "rate": 339587
+        },
+        {
+          "date": "2026-12-04",
+          "rate": 339587
+        },
+        {
+          "date": "2026-12-05",
+          "rate": 339587
+        },
+        {
+          "date": "2026-12-06",
+          "rate": 339587
+        },
+        {
+          "date": "2026-12-07",
+          "rate": 339587
+        },
+        {
+          "date": "2026-12-08",
+          "rate": 339587
+        },
+        {
+          "date": "2026-12-09",
+          "rate": 339587
+        },
+        {
+          "date": "2026-12-10",
+          "rate": 339587
+        },
+        {
+          "date": "2026-12-11",
+          "rate": 339587
+        }
+      ],
+      "otaCommissionAmount": 0,
+      "floor": "Tầng 3",
+      "roomNumber": "302",
+      "guestStayCount": 1,
+      "roomId": "room_302",
+      "createdBy": "LE DUC PHUONG",
+      "hasStayPermitAlert": false,
+      "primaryGuestId": "gh_gst_0005",
+      "bookingMode": "daily",
+      "sourceLabel": "Zalo",
+      "bookingChainId": null,
+      "status": "in_house",
+      "balanceDue": 3825044,
+      "checkOutTime": "12:00",
+      "guestPaid": 0,
+      "guestEmail": "qa848@example.test"
+    },
+    {
+      "primaryGuestIdNumber": "000000000848",
+      "gohostBookingCode": "LIK00848",
+      "pendingDepositAmount": 0,
+      "roomNumber": "304",
+      "id": "gh_LIK00848_R302",
+      "checkInTime": "14:00",
+      "groupId": "gh_grp_LIK00848",
+      "updatedAt": "2026-11-30T04:12:10.015Z",
+      "createdAt": "2026-11-25T09:21:00.000Z",
+      "floor": "Tầng 3",
+      "balanceDue": 3825084,
+      "bookingCode": "LIK00848-302",
+      "roomTypeName": "Phòng Gia Đình 2 Giường Lớn",
+      "serviceTotal": 0,
+      "otaSettlementStatus": "not_applicable",
+      "createdBy": "LE DUC PHUONG",
+      "primaryGuestNormalizedName": "truong thuy vy",
+      "sourceSystem": "gohost_2026",
+      "source": "zalo",
+      "guestPaid": 0,
+      "dailyRates": [
+        {
+          "date": "2026-11-29",
+          "rate": 313468
+        },
+        {
+          "date": "2026-11-30",
+          "rate": 313468
+        },
+        {
+          "date": "2026-12-01",
+          "rate": 313468
+        },
+        {
+          "date": "2026-12-02",
+          "rate": 313468
+        },
+        {
+          "date": "2026-12-03",
+          "rate": 313468
+        },
+        {
+          "date": "2026-12-04",
+          "rate": 313468
+        },
+        {
+          "date": "2026-12-05",
+          "rate": 313468
+        },
+        {
+          "date": "2026-12-06",
+          "rate": 313468
+        },
+        {
+          "date": "2026-12-07",
+          "rate": 313468
+        },
+        {
+          "date": "2026-12-08",
+          "rate": 313468
+        },
+        {
+          "date": "2026-12-09",
+          "rate": 313468
+        },
+        {
+          "date": "2026-12-10",
+          "rate": 313468
+        },
+        {
+          "date": "2026-12-11",
+          "rate": 313468
+        }
+      ],
+      "hasStayPermitAlert": false,
+      "checkIn": "2026-11-29",
+      "actualCheckInAt": "2026-11-30T04:12:10.015Z",
+      "primaryGuestName": "Khách QA Đoàn 848",
+      "hasForeigner": false,
+      "services": [],
+      "isReturningGuest": false,
+      "primaryGuestPhone": "0900000848",
+      "roomId": "room_304",
+      "bookingMode": "daily",
+      "sourceLabel": "Zalo",
+      "guestStayCount": 1,
+      "hasPendingAsm": false,
+      "paidAmount": 250000,
+      "primaryGuestId": "gh_gst_0005",
+      "netRoomTotal": 4075084,
+      "status": "in_house",
+      "hourlySurcharge": 0,
+      "bookingChainId": null,
+      "depositResolutionStatus": "none",
+      "roomTypeId": "rt_family",
+      "lastActionSnapshot": {
+        "action": "check_in",
+        "prevState": {
+          "actualCheckInAt": "2026-11-29T21:32:05.345Z",
+          "roomId": "room_304",
+          "status": "reserved"
+        }
+      },
+      "depositPaid": 250000,
+      "otaCommissionAmount": 0,
+      "grossRoomTotal": 4075084,
+      "occupants": [
+        {
+          "occupantId": "occ_gh_LIK00848_R302_1",
+          "guestId": "gh_gst_0005",
+          "guestCategory": "vietnamese",
+          "fullName": "Khách Lưu Trú QA 304-1",
+          "phone": "0900000848",
+          "gender": "Khác",
+          "dob": "",
+          "nationality": "VN",
+          "idType": "cccd",
+          "idNumber": "0000003041",
+          "asmStatus": "not_applicable",
+          "isPrimary": true
+        }
+      ],
+      "nights": 13,
+      "checkOut": "2026-12-12",
+      "checkOutTime": "12:00",
+      "otaReceivableAmount": 0,
+      "occupantCount": 4,
+      "groupName": "Đoàn QA 848 (LIK00848)",
+      "actualCheckOutAt": null,
+      "guestEmail": "qa848@example.test"
+    },
+    {
+      "hasForeigner": false,
+      "roomId": "room_502",
+      "createdBy": "LE DUC PHUONG",
+      "sourceSystem": "gohost_2026",
+      "dailyRates": [
+        {
+          "date": "2026-11-30",
+          "rate": 339587
+        },
+        {
+          "date": "2026-12-01",
+          "rate": 339583
+        },
+        {
+          "date": "2026-12-02",
+          "rate": 339583
+        },
+        {
+          "date": "2026-12-03",
+          "rate": 339583
+        },
+        {
+          "date": "2026-12-04",
+          "rate": 339583
+        },
+        {
+          "date": "2026-12-05",
+          "rate": 339583
+        },
+        {
+          "date": "2026-12-06",
+          "rate": 339583
+        },
+        {
+          "date": "2026-12-07",
+          "rate": 339583
+        },
+        {
+          "date": "2026-12-08",
+          "rate": 339583
+        },
+        {
+          "date": "2026-12-09",
+          "rate": 339583
+        },
+        {
+          "date": "2026-12-10",
+          "rate": 339583
+        },
+        {
+          "date": "2026-12-11",
+          "rate": 339583
+        }
+      ],
+      "otaCommissionAmount": 0,
+      "depositResolutionStatus": "none",
+      "primaryGuestPhone": "0900000848",
+      "status": "in_house",
+      "checkIn": "2026-11-30",
+      "guestPaid": 1000000,
+      "otaReceivableAmount": 0,
+      "actualCheckInAt": "2026-11-30T11:21:01.349Z",
+      "serviceTotal": 0,
+      "nights": 12,
+      "updatedAt": "2026-11-30T11:21:01.349Z",
+      "gohostBookingCode": "LIK00848",
+      "roomTypeName": "Phòng Đơn Tiêu Chuẩn",
+      "createdAt": "2026-11-25T09:21:00.000Z",
+      "checkInTime": "14:00",
+      "roomNumber": "502",
+      "groupId": "gh_grp_LIK00848",
+      "actualCheckOutAt": null,
+      "primaryGuestIdNumber": "000000000848",
+      "lastActionSnapshot": {
+        "prevState": {
+          "roomId": "room_502",
+          "status": "reserved",
+          "actualCheckInAt": "2026-11-29T21:32:06.030Z"
+        },
+        "action": "check_in"
+      },
+      "bookingCode": "LIK00848-502",
+      "checkOut": "2026-12-12",
+      "balanceDue": 2825000,
+      "pendingDepositAmount": 0,
+      "occupants": [
+        {
+          "occupantId": "occ_gh_LIK00848_R502_1",
+          "guestId": "gh_gst_0005",
+          "guestCategory": "vietnamese",
+          "fullName": "Khách Lưu Trú QA 502-1",
+          "phone": "0900000848",
+          "gender": "Khác",
+          "dob": "",
+          "nationality": "VN",
+          "idType": "cccd",
+          "idNumber": "0000005021",
+          "asmStatus": "not_applicable",
+          "isPrimary": true
+        }
+      ],
+      "depositPaid": 250000,
+      "hourlySurcharge": 0,
+      "otaSettlementStatus": "not_applicable",
+      "checkOutTime": "12:00",
+      "groupName": "Đoàn QA 848 (LIK00848)",
+      "id": "gh_LIK00848_R502",
+      "hasPendingAsm": false,
+      "grossRoomTotal": 4075000,
+      "primaryGuestNormalizedName": "truong thuy vy",
+      "hasStayPermitAlert": false,
+      "bookingMode": "daily",
+      "occupantCount": 4,
+      "sourceLabel": "Zalo",
+      "bookingChainId": null,
+      "paidAmount": 1250000,
+      "netRoomTotal": 4075000,
+      "services": [],
+      "guestStayCount": 1,
+      "floor": "Tầng 5",
+      "isReturningGuest": false,
+      "primaryGuestName": "Khách QA Đoàn 848",
+      "roomTypeId": "rt_std_single",
+      "source": "zalo",
+      "primaryGuestId": "gh_gst_0005",
+      "guestEmail": "qa848@example.test"
+    }
+  ],
+  "transactions": [
+    {
+      "createdByUid": "gohost_migration",
+      "date": "2026-11-25",
+      "sourceSystem": "gohost_2026",
+      "note": "GoHost LIK00848",
+      "bookingCode": "LIK00848-502",
+      "category": "Thanh toán tiền phòng & dịch vụ",
+      "method": "bank_transfer",
+      "type": "payment",
+      "status": "active",
+      "direction": "in",
+      "roomNumber": "502",
+      "createdAt": "2026-11-25T16:40:49+07:00",
+      "groupId": "gh_grp_LIK00848",
+      "id": "gh_tx_in_0008",
+      "bookingId": "gh_LIK00848_R502",
+      "amount": 1000000,
+      "createdByName": "Nhân viên QA"
+    }
+  ]
+}
