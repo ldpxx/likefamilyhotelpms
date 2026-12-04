@@ -501,6 +501,7 @@ export interface Transaction {
   method: PaymentMethod;
   date: string; // YYYY-MM-DD (accounting posting date; respects Period Lock)
   status: 'active' | 'voided_by_undo';
+  postingStatus?: 'POSTED' | 'UNPOSTED';
   voidReason?: string | null;
   createdAt: string;
   createdByUid: string;

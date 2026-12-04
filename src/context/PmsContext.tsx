@@ -129,6 +129,8 @@ interface PmsContextValue {
   ensureBookingsHistoryLoaded: (force?: boolean, maxLimit?: number) => Promise<void>;
   ensureAuditLogsLoaded: (force?: boolean) => Promise<void>;
   loadTransactionsForBookings: (bookingIds: string[]) => Promise<void>;
+  upsertLocalTransaction: (tx: Transaction) => void;
+  removeLocalTransaction: (txId: string) => void;
   secondaryLoadingMap: {
     guests: boolean;
     groups: boolean;
@@ -1269,6 +1271,20 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [dataLoaded, staffProfile, actor]);
 
+  const upsertLocalTransaction = useCallback((tx: Transaction) => {
+    setHistoricalTransactions((prev) => {
+      const idx = prev.findIndex((item) => item.id === tx.id);
+      if (idx === -1) return [tx, ...prev];
+      const next = [...prev];
+      next[idx] = tx;
+      return next;
+    });
+  }, []);
+
+  const removeLocalTransaction = useCallback((txId: string) => {
+    setHistoricalTransactions((prev) => prev.filter((item) => item.id !== txId));
+  }, []);
+
   const value: PmsContextValue = {
     firebaseUser,
     authLoading,
@@ -1324,6 +1340,8 @@ export const PmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ensureBookingsHistoryLoaded,
     ensureAuditLogsLoaded,
     loadTransactionsForBookings,
+    upsertLocalTransaction,
+    removeLocalTransaction,
     secondaryLoadingMap,
     undoBanner,
     triggerUndoBanner,

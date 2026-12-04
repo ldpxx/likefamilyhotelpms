@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Download, Eye, Pencil, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { Lock, Plus, Eye, Pencil, Trash2, Download, RotateCcw, Search, CheckCircle2 } from 'lucide-react';
 import { collection, doc, getDoc, getDocs, query, setDoc, where } from 'firebase/firestore';
 import * as XLSX from 'xlsx';
 import { usePms } from '../context/PmsContext';
@@ -25,7 +25,12 @@ import {
   normalizeVietnamese,
   todayISO,
 } from '../lib/utils';
-import { recordTransaction } from '../lib/pmsActions';
+import {
+  deleteExpenseTransaction,
+  postUnpostedExpenseTransactions,
+  recordTransaction,
+  updateExpenseTransaction,
+} from '../lib/pmsActions';
 import { DateInputVN } from './DateInputVN';
 import { PaginationBar, usePagination } from './PaginationBar';
 import {
@@ -101,6 +106,8 @@ export const FinanceSuiteView: React.FC<FinanceSuiteViewProps> = ({
     notify,
     ensureBookingsHistoryLoaded,
     ensureFinanceHistoryLoaded,
+    upsertLocalTransaction,
+    removeLocalTransaction,
   } = usePms();
 
   useEffect(() => {
@@ -147,6 +154,14 @@ export const FinanceSuiteView: React.FC<FinanceSuiteViewProps> = ({
   const [recFormDueDay, setRecFormDueDay] = useState('');
   const [deletingRecurringItem, setDeletingRecurringItem] = useState<RecurringExpenseItem | null>(null);
   const [tempUnlockedMonths, setTempUnlockedMonths] = useState<MonthlySummary[]>([]);
+  const [viewingExpense, setViewingExpense] = useState<Transaction | null>(null);
+  const [editingExpense, setEditingExpense] = useState<Transaction | null>(null);
+  const [editExpCat, setEditExpCat] = useState('');
+  const [editExpAmt, setEditExpAmt] = useState(0);
+  const [editExpMethod, setEditExpMethod] = useState<PaymentMethod>('cash');
+  const [editExpDate, setEditExpDate] = useState('');
+  const [editExpNote, setEditExpNote] = useState('');
+  const [deletingExpense, setDeletingExpense] = useState<Transaction | null>(null);
   const [eInvoiceOverrides, setEInvoiceOverrides] = useState<
     Record<string, { status: 'not_issued' | 'issued' | 'sent'; invoiceNo: string; taxId: string }>
   >({});
@@ -246,7 +261,7 @@ export const FinanceSuiteView: React.FC<FinanceSuiteViewProps> = ({
     let totalOut = 0;
 
     for (const t of dedupedTxs) {
-      if (t.status !== 'active' || t.date < fromDate || t.date > toDate) continue;
+      if (t.status !== 'active' || t.postingStatus === 'UNPOSTED' || t.date < fromDate || t.date > toDate) continue;
       if (
         t.type === 'reclassification_in' ||
         t.type === 'reclassification_out' ||
@@ -276,7 +291,7 @@ export const FinanceSuiteView: React.FC<FinanceSuiteViewProps> = ({
       map.set(d, { date: d, label: formatDateVN(d).slice(0, 5), thu: 0, chi: 0 });
     }
     for (const t of dedupedTxs) {
-      if (t.status !== 'active' || t.method === 'ota_debt') continue;
+      if (t.status !== 'active' || t.postingStatus === 'UNPOSTED' || t.method === 'ota_debt') continue;
       if (
         t.type === 'reclassification_in' ||
         t.type === 'reclassification_out' ||
@@ -448,6 +463,34 @@ export const FinanceSuiteView: React.FC<FinanceSuiteViewProps> = ({
   );
 
   // 5. EXPENSES TAB
+  const isDateLockedByConfig = (dateStr: string) =>
+    Boolean(hotelConfig.accountingLockDate && dateStr <= hotelConfig.accountingLockDate);
+
+  const isMonthTempUnlockedForAdmin = (dateStr: string) => {
+    const ym = dateStr.slice(0, 7);
+    return isAdmin && tempUnlockedMonths.some((m) => m.month === ym && m.isLocked === false);
+  };
+
+  const isExpensePeriodLocked = (dateStr: string) =>
+    isDateLockedByConfig(dateStr) && !isMonthTempUnlockedForAdmin(dateStr);
+
+  const unpostedExpenses = useMemo(
+    () =>
+      dedupedTxs.filter(
+        (t) =>
+          t.status === 'active' &&
+          t.direction === 'out' &&
+          t.type === 'expense' &&
+          t.postingStatus === 'UNPOSTED'
+      ),
+    [dedupedTxs]
+  );
+
+  const postableUnlockedExpenses = useMemo(
+    () => unpostedExpenses.filter((t) => !isExpensePeriodLocked(t.date)),
+    [unpostedExpenses, hotelConfig.accountingLockDate, tempUnlockedMonths, isAdmin]
+  );
+
   const expenseRows = useMemo(() => {
     return dedupedTxs
       .filter(
@@ -455,19 +498,16 @@ export const FinanceSuiteView: React.FC<FinanceSuiteViewProps> = ({
           t.status === 'active' &&
           t.direction === 'out' &&
           t.type === 'expense' &&
-          t.date >= fromDate &&
-          t.date <= toDate &&
+          (t.postingStatus === 'UNPOSTED' || (t.date >= fromDate && t.date <= toDate)) &&
           (expCatFilter === 'all' || t.category === expCatFilter)
       )
-      .sort((a, b) => b.date.localeCompare(a.date));
+      .sort((a, b) => {
+        const aUn = a.postingStatus === 'UNPOSTED' ? 0 : 1;
+        const bUn = b.postingStatus === 'UNPOSTED' ? 0 : 1;
+        if (aUn !== bUn) return aUn - bUn;
+        return b.date.localeCompare(a.date);
+      });
   }, [dedupedTxs, fromDate, toDate, expCatFilter]);
-
-  const expMonth = expDate.slice(0, 7);
-  const isExpDateLockedByConfig = Boolean(
-    hotelConfig.accountingLockDate && expDate <= hotelConfig.accountingLockDate
-  );
-  const isExpMonthTempUnlocked =
-    isAdmin && tempUnlockedMonths.some((m) => m.month === expMonth && m.isLocked === false);
 
   const handleAddExpense = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -475,19 +515,12 @@ export const FinanceSuiteView: React.FC<FinanceSuiteViewProps> = ({
       notify('Vui lòng nhập số tiền chi > 0', 'warning');
       return;
     }
-    if (isExpDateLockedByConfig && !isExpMonthTempUnlocked) {
-      const mmYyyy = `${expMonth.slice(5, 7)}/${expMonth.slice(0, 4)}`;
-      notify(
-        isAdmin
-          ? `Tháng ${mmYyyy} đang khóa sổ. Bạn có thể ghi nhận vào ngày hôm nay (kèm ghi chú bổ sung cho tháng ${mmYyyy}) hoặc sang Báo cáo tháng để mở khóa tạm thời kỳ này.`
-          : `Kỳ kế toán tháng ${mmYyyy} đã khóa sổ, không thể thêm phiếu chi.`,
-        'error'
-      );
-      return;
-    }
+    const lockedPeriod = isExpensePeriodLocked(expDate);
+    const expMonth = expDate.slice(0, 7);
+    const mmYyyy = `${expMonth.slice(5, 7)}/${expMonth.slice(0, 4)}`;
     setBusy(true);
     try {
-      await recordTransaction({
+      const created = await recordTransaction({
         type: 'expense',
         direction: 'out',
         category: expCategory,
@@ -497,13 +530,137 @@ export const FinanceSuiteView: React.FC<FinanceSuiteViewProps> = ({
         note: expNote,
         actor,
         accountingLockDate: hotelConfig.accountingLockDate,
-        allowUnlockedOverride: isExpDateLockedByConfig && isExpMonthTempUnlocked,
+        allowUnlockedOverride: isDateLockedByConfig(expDate) && isMonthTempUnlockedForAdmin(expDate),
+        postingStatus: lockedPeriod ? 'UNPOSTED' : 'POSTED',
       });
+      upsertLocalTransaction(created);
       setExpAmount(0);
       setExpNote('');
-      notify(`Đã ghi nhận phiếu chi ${expCategory}`);
+      if (lockedPeriod) {
+        notify(
+          `Ngày chi thuộc kỳ ${mmYyyy} đã khóa sổ. Phiếu chi đã được lưu treo ở trạng thái Chưa ghi sổ (chưa tính vào báo cáo). Hãy mở khóa kỳ ${mmYyyy} để hoàn tất ghi sổ.`,
+          'warning'
+        );
+      } else {
+        notify(`Đã ghi nhận phiếu chi ${expCategory}`);
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Lỗi ghi nhận phiếu chi', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openEditExpenseModal = (t: Transaction) => {
+    const ym = t.date.slice(0, 7);
+    const mmYyyy = `${ym.slice(5, 7)}/${ym.slice(0, 4)}`;
+    if (t.postingStatus !== 'UNPOSTED' && isExpensePeriodLocked(t.date)) {
+      notify(
+        `Kỳ kế toán tháng ${mmYyyy} đã khóa sổ. Vui lòng mở khóa sổ kỳ này tại Báo cáo → Báo cáo tháng trước khi chỉnh sửa hoặc xóa.`,
+        'error'
+      );
+      return;
+    }
+    setEditingExpense(t);
+    setEditExpCat(t.category);
+    setEditExpAmt(t.amount);
+    setEditExpMethod(t.method);
+    setEditExpDate(t.date);
+    setEditExpNote(t.note || '');
+  };
+
+  const handleRequestDeleteExpense = (t: Transaction) => {
+    const ym = t.date.slice(0, 7);
+    const mmYyyy = `${ym.slice(5, 7)}/${ym.slice(0, 4)}`;
+    if (t.postingStatus !== 'UNPOSTED' && isExpensePeriodLocked(t.date)) {
+      notify(
+        `Kỳ kế toán tháng ${mmYyyy} đã khóa sổ. Vui lòng mở khóa sổ kỳ này tại Báo cáo → Báo cáo tháng trước khi chỉnh sửa hoặc xóa.`,
+        'error'
+      );
+      return;
+    }
+    setDeletingExpense(t);
+  };
+
+  const handleSubmitEditExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingExpense) return;
+    if (editExpAmt <= 0) {
+      notify('Số tiền chi phải lớn hơn 0đ', 'warning');
+      return;
+    }
+    setBusy(true);
+    try {
+      await updateExpenseTransaction({
+        tx: editingExpense,
+        category: editExpCat,
+        amount: editExpAmt,
+        method: editExpMethod,
+        date: editExpDate,
+        note: editExpNote,
+        actor,
+        accountingLockDate: hotelConfig.accountingLockDate,
+        allowUnlockedOverrideOld:
+          isDateLockedByConfig(editingExpense.date) && isMonthTempUnlockedForAdmin(editingExpense.date),
+        allowUnlockedOverrideNew:
+          isDateLockedByConfig(editExpDate) && isMonthTempUnlockedForAdmin(editExpDate),
+      });
+      upsertLocalTransaction({
+        ...editingExpense,
+        category: editExpCat,
+        amount: Math.max(0, Math.round(editExpAmt)),
+        method: editExpMethod,
+        date: editExpDate,
+        note: editExpNote.trim(),
+      });
+      notify(`Đã cập nhật phiếu chi ${editExpCat}`);
+      setEditingExpense(null);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Lỗi cập nhật phiếu chi', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteExpense = async () => {
+    if (!deletingExpense) return;
+    setBusy(true);
+    try {
+      await deleteExpenseTransaction({
+        tx: deletingExpense,
+        actor,
+        accountingLockDate: hotelConfig.accountingLockDate,
+        allowUnlockedOverride:
+          isDateLockedByConfig(deletingExpense.date) && isMonthTempUnlockedForAdmin(deletingExpense.date),
+      });
+      removeLocalTransaction(deletingExpense.id);
+      notify(`Đã xóa phiếu chi ${deletingExpense.category}`);
+      setDeletingExpense(null);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Lỗi xóa phiếu chi', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePostExpenses = async (txsToPost: Transaction[]) => {
+    if (txsToPost.length === 0) return;
+    setBusy(true);
+    try {
+      const count = await postUnpostedExpenseTransactions({
+        txs: txsToPost,
+        actor,
+        accountingLockDate: hotelConfig.accountingLockDate,
+        allowUnlockedOverride: true,
+      });
+      for (const tx of txsToPost) {
+        if (tx.postingStatus === 'UNPOSTED') {
+          upsertLocalTransaction({ ...tx, postingStatus: 'POSTED' });
+        }
+      }
+      notify(`Đã ghi sổ ${count} phiếu chi vào báo cáo.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Lỗi ghi sổ phiếu chi', 'error');
     } finally {
       setBusy(false);
     }
@@ -1094,6 +1251,35 @@ export const FinanceSuiteView: React.FC<FinanceSuiteViewProps> = ({
               cáo tháng sau khi hoàn tất.
             </div>
           )}
+          {unpostedExpenses.length > 0 && (
+            <div
+              data-testid="unposted-expenses-banner"
+              className="px-4 py-2.5 rounded-xl bg-[#FFFBEB] border border-[#F59E0B] text-[#92400E] text-[12px] flex flex-wrap items-center justify-between gap-2"
+            >
+              <span>
+                Có <strong>{unpostedExpenses.length} phiếu chi</strong> đang ở trạng thái{' '}
+                <strong>Chưa ghi sổ</strong> (chưa tính vào báo cáo) —{' '}
+                <a
+                  href="#expenses-table-section"
+                  className="underline font-semibold text-[#B45309]"
+                >
+                  Xem ngay
+                </a>
+              </span>
+              {postableUnlockedExpenses.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="post-all-unlocked-expenses-btn"
+                  disabled={busy}
+                  onClick={() => void handlePostExpenses(postableUnlockedExpenses)}
+                  className="h-8 px-3 rounded-lg bg-[#0F5132] text-white text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-40"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Ghi sổ tất cả phiếu treo của kỳ đang mở ({postableUnlockedExpenses.length})
+                </button>
+              )}
+            </div>
+          )}
           <form onSubmit={(e) => void handleAddExpense(e)} className="bg-white border border-[#E5E2DC] rounded-xl p-4 space-y-3">
             <div className="text-[13px] font-semibold text-[#1C1B18]">Tạo phiếu chi vận hành</div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
@@ -1141,49 +1327,276 @@ export const FinanceSuiteView: React.FC<FinanceSuiteViewProps> = ({
             />
           </form>
 
-          <div className="bg-white border border-[#E5E2DC] rounded-xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-[#E5E2DC] flex items-center justify-between gap-2">
+          <div id="expenses-table-section" className="bg-white border border-[#E5E2DC] rounded-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#E5E2DC] flex flex-wrap items-center justify-between gap-2">
               <span className="text-[13px] font-semibold text-[#1C1B18]">
                 Danh sách phiếu chi ({expenseRows.length})
               </span>
-              <select
-                value={expCatFilter}
-                onChange={(e) => setExpCatFilter(e.target.value)}
-                className="h-8 px-2 rounded-lg border border-[#E5E2DC] text-[12px] bg-white"
-              >
-                <option value="all">Tất cả nhóm chi</option>
-                {hotelConfig.expenseCategories.map((c) => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
-              </select>
+              <div className="flex flex-wrap items-center gap-2">
+                <div data-testid="expenses-from-date">
+                  <DateInputVN value={fromDate} onChange={setFromDate} />
+                </div>
+                <div data-testid="expenses-to-date">
+                  <DateInputVN value={toDate} onChange={setToDate} />
+                </div>
+                <select
+                  value={expCatFilter}
+                  onChange={(e) => setExpCatFilter(e.target.value)}
+                  className="h-8 px-2 rounded-lg border border-[#E5E2DC] text-[12px] bg-white"
+                >
+                  <option value="all">Tất cả nhóm chi</option>
+                  {hotelConfig.expenseCategories.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </div>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-[12px]">
+              <table className="w-full text-[12px] whitespace-nowrap">
                 <thead className="bg-[#FAF9F6] text-[#57534E] border-b border-[#E5E2DC]">
                   <tr>
                     <th className="text-left px-4 py-2">Ngày</th>
                     <th className="text-left px-4 py-2">Nhóm chi</th>
                     <th className="text-left px-4 py-2">Phương thức</th>
                     <th className="text-left px-4 py-2">Ghi chú</th>
+                    <th className="text-left px-4 py-2">Trạng thái</th>
                     <th className="text-right px-4 py-2">Số tiền</th>
+                    <th className="text-right px-4 py-2">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F1EFEA]">
-                  {expenseRows.map((t) => (
-                    <tr key={t.id} className="hover:bg-[#FAF9F6]">
-                      <td className="px-4 py-2 font-mono-num">{formatDateVN(t.date)}</td>
-                      <td className="px-4 py-2 font-medium">{t.category}</td>
-                      <td className="px-4 py-2">{getPaymentMethodLabel(t.method)}</td>
-                      <td className="px-4 py-2 text-[#57534E]">{t.note || '—'}</td>
-                      <td className="px-4 py-2 text-right font-mono-num font-semibold text-[#B91C1C]">
-                        -{formatCurrency(t.amount)}
-                      </td>
-                    </tr>
-                  ))}
+                  {expenseRows.map((t) => {
+                    const isUnposted = t.postingStatus === 'UNPOSTED';
+                    const isPeriodLocked = isExpensePeriodLocked(t.date);
+                    const isPostedAndLocked = !isUnposted && isPeriodLocked;
+                    const ym = t.date.slice(0, 7);
+                    const mmYyyy = `${ym.slice(5, 7)}/${ym.slice(0, 4)}`;
+                    const lockHint = `Kỳ kế toán tháng ${mmYyyy} đã khóa sổ. Vui lòng mở khóa sổ kỳ này tại Báo cáo → Báo cáo tháng trước khi chỉnh sửa hoặc xóa.`;
+
+                    return (
+                      <tr key={t.id} data-testid={`expense-row-${t.id}`} className="hover:bg-[#FAF9F6]">
+                        <td className="px-4 py-2 font-mono-num">{formatDateVN(t.date)}</td>
+                        <td className="px-4 py-2 font-medium">{t.category}</td>
+                        <td className="px-4 py-2">{getPaymentMethodLabel(t.method)}</td>
+                        <td className="px-4 py-2 text-[#57534E] max-w-[220px] truncate">{t.note || '—'}</td>
+                        <td className="px-4 py-2">
+                          <div className="inline-flex items-center gap-1.5">
+                            {isUnposted ? (
+                              <span
+                                data-testid={`expense-status-${t.id}`}
+                                className="px-2 py-0.5 rounded-full bg-[#FEF3C7] border border-[#F59E0B] text-[#92400E] text-[11px] font-medium"
+                              >
+                                Chưa ghi sổ
+                              </span>
+                            ) : (
+                              <span
+                                data-testid={`expense-status-${t.id}`}
+                                className="px-2 py-0.5 rounded-full bg-[#E8F3EC] border border-[#BBF7D0] text-[#0F5132] text-[11px] font-medium"
+                              >
+                                Đã ghi sổ
+                              </span>
+                            )}
+                            {isPostedAndLocked && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] text-[#B45309]">
+                                <Lock className="w-3 h-3" /> Đã khóa sổ
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-4 py-2 text-right font-mono-num font-semibold text-[#B91C1C]">
+                          -{formatCurrency(t.amount)}
+                        </td>
+                        <td className="px-4 py-2 text-right">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {isUnposted && !isPeriodLocked && (
+                              <button
+                                type="button"
+                                data-testid={`post-expense-${t.id}`}
+                                disabled={busy}
+                                onClick={() => void handlePostExpenses([t])}
+                                className="h-7 px-2 rounded-md bg-[#0F5132] text-white text-[11px] font-semibold disabled:opacity-40"
+                              >
+                                Ghi sổ
+                              </button>
+                            )}
+                            {isUnposted && isPeriodLocked && isAdmin && (
+                              <span className="text-[10px] text-[#B45309] mr-1">
+                                Mở khóa kỳ để ghi sổ
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              data-testid={`view-expense-${t.id}`}
+                              onClick={() => setViewingExpense(t)}
+                              className="h-7 px-2 rounded-md border border-[#E5E2DC] hover:border-[#0F5132] text-[11px] inline-flex items-center gap-1"
+                            >
+                              <Eye className="w-3 h-3" /> Xem
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`edit-expense-${t.id}`}
+                              title={isPostedAndLocked ? lockHint : 'Sửa phiếu chi'}
+                              onClick={() => openEditExpenseModal(t)}
+                              className={`h-7 px-2 rounded-md border text-[11px] inline-flex items-center gap-1 ${
+                                isPostedAndLocked
+                                  ? 'border-[#E5E2DC] text-[#A8A29E] bg-[#FAF9F6] cursor-not-allowed'
+                                  : 'border-[#E5E2DC] hover:border-[#0F5132] text-[#1C1B18]'
+                              }`}
+                            >
+                              <Pencil className="w-3 h-3" /> Sửa
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`delete-expense-${t.id}`}
+                              title={isPostedAndLocked ? lockHint : 'Xóa phiếu chi'}
+                              onClick={() => handleRequestDeleteExpense(t)}
+                              className={`h-7 px-2 rounded-md border text-[11px] inline-flex items-center gap-1 ${
+                                isPostedAndLocked
+                                  ? 'border-[#E5E2DC] text-[#A8A29E] bg-[#FAF9F6] cursor-not-allowed'
+                                  : 'border-[#FECACA] hover:bg-[#FEF2F2] text-[#B91C1C]'
+                              }`}
+                            >
+                              <Trash2 className="w-3 h-3" /> Xóa
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           </div>
+
+          <AppModal
+            open={Boolean(viewingExpense)}
+            title="Chi tiết phiếu chi"
+            onClose={() => setViewingExpense(null)}
+            submitLabel="Đóng"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setViewingExpense(null);
+            }}
+            testId="view-expense-modal"
+          >
+            {viewingExpense && (
+              <div className="space-y-2 text-[13px]">
+                <div className="flex justify-between py-1 border-b border-[#F1EFEA]">
+                  <span className="text-[#57534E]">Ngày chi:</span>
+                  <span className="font-mono-num font-semibold">{formatDateVN(viewingExpense.date)}</span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-[#F1EFEA]">
+                  <span className="text-[#57534E]">Nhóm chi:</span>
+                  <span className="font-semibold">{viewingExpense.category}</span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-[#F1EFEA]">
+                  <span className="text-[#57534E]">Số tiền:</span>
+                  <span className="font-mono-num font-bold text-[#B91C1C]">
+                    -{formatCurrency(viewingExpense.amount)}
+                  </span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-[#F1EFEA]">
+                  <span className="text-[#57534E]">Phương thức:</span>
+                  <span>{getPaymentMethodLabel(viewingExpense.method)}</span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-[#F1EFEA]">
+                  <span className="text-[#57534E]">Trạng thái:</span>
+                  <span className="font-medium">
+                    {viewingExpense.postingStatus === 'UNPOSTED' ? 'Chưa ghi sổ' : 'Đã ghi sổ'}
+                  </span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-[#F1EFEA]">
+                  <span className="text-[#57534E]">Người tạo:</span>
+                  <span>{viewingExpense.createdByName || '—'}</span>
+                </div>
+                <div className="py-1">
+                  <div className="text-[#57534E] mb-1">Ghi chú:</div>
+                  <div className="p-2.5 rounded-lg bg-[#FAF9F6] border border-[#E5E2DC]">
+                    {viewingExpense.note || '—'}
+                  </div>
+                </div>
+              </div>
+            )}
+          </AppModal>
+
+          <AppModal
+            open={Boolean(editingExpense)}
+            title="Chỉnh sửa phiếu chi"
+            onClose={() => setEditingExpense(null)}
+            onSubmit={handleSubmitEditExpense}
+            submitLabel="Lưu thay đổi"
+            saving={busy}
+            testId="edit-expense-modal"
+          >
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[12px] font-medium text-[#57534E] mb-1">Nhóm chi</label>
+                  <select
+                    value={editExpCat}
+                    onChange={(e) => setEditExpCat(e.target.value)}
+                    className={APP_SELECT_CLASS}
+                  >
+                    {hotelConfig.expenseCategories.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[12px] font-medium text-[#57534E] mb-1">Phương thức</label>
+                  <select
+                    value={editExpMethod}
+                    onChange={(e) => setEditExpMethod(e.target.value as PaymentMethod)}
+                    className={APP_SELECT_CLASS}
+                  >
+                    <option value="cash">Tiền mặt</option>
+                    <option value="bank_transfer">Chuyển khoản</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[12px] font-medium text-[#57534E] mb-1">Số tiền (VNĐ)</label>
+                  <CurrencyInput value={editExpAmt} onChange={setEditExpAmt} />
+                </div>
+                <div>
+                  <label className="block text-[12px] font-medium text-[#57534E] mb-1">Ngày chi</label>
+                  <DateInputVN value={editExpDate} onChange={setEditExpDate} />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[12px] font-medium text-[#57534E] mb-1">Ghi chú</label>
+                <input
+                  type="text"
+                  value={editExpNote}
+                  onChange={(e) => setEditExpNote(e.target.value)}
+                  className={APP_INPUT_CLASS}
+                />
+              </div>
+            </div>
+          </AppModal>
+
+          <ConfirmDialog
+            open={Boolean(deletingExpense)}
+            title="Xóa phiếu chi?"
+            message={
+              deletingExpense ? (
+                <span>
+                  Bạn có chắc muốn xóa phiếu chi <strong>{deletingExpense.category}</strong> (
+                  {formatCurrency(deletingExpense.amount)}) ngày{' '}
+                  <strong>{formatDateVN(deletingExpense.date)}</strong>?
+                </span>
+              ) : (
+                ''
+              )
+            }
+            variant="danger"
+            confirmLabel="Xóa phiếu chi"
+            busy={busy}
+            onConfirm={handleConfirmDeleteExpense}
+            onCancel={() => setDeletingExpense(null)}
+            testId="delete-expense-confirm"
+          />
         </div>
       )}
 

@@ -75,6 +75,7 @@ service cloud.firestore {
           txDate is string &&
           txDate.size() >= 7 &&
           exists(/databases/$(database)/documents/monthly_summaries/$(txDate[0:7])) &&
+          ('isLocked' in get(/databases/$(database)/documents/monthly_summaries/$(txDate[0:7])).data) &&
           get(/databases/$(database)/documents/monthly_summaries/$(txDate[0:7])).data.isLocked == false
         );
     }
@@ -252,8 +253,34 @@ service cloud.firestore {
     // - Original transactions can NEVER be edited or deleted directly (`allow update, delete: if false;`).
     match /transactions/{txId} {
       allow read: if isActiveStaff();
-      allow create: if isActiveStaff() && isPeriodOpenForDate(request.resource.data.date);
-      allow update, delete: if false;
+      allow create: if isActiveStaff() && (
+        (
+          request.resource.data.type == 'expense' &&
+          request.resource.data.direction == 'out' &&
+          ('postingStatus' in request.resource.data) &&
+          request.resource.data.postingStatus == 'UNPOSTED'
+        ) ||
+        isPeriodOpenForDate(request.resource.data.date)
+      );
+      allow update: if isActiveStaff() && resource.data.type == 'expense' && (
+        (
+          ('postingStatus' in resource.data) &&
+          resource.data.postingStatus == 'UNPOSTED' &&
+          ('postingStatus' in request.resource.data) &&
+          request.resource.data.postingStatus == 'UNPOSTED'
+        ) ||
+        (
+          isPeriodOpenForDate(request.resource.data.date) &&
+          (
+            (('postingStatus' in resource.data) && resource.data.postingStatus == 'UNPOSTED') ||
+            isPeriodOpenForDate(resource.data.date)
+          )
+        )
+      );
+      allow delete: if isActiveStaff() && resource.data.type == 'expense' && (
+        (('postingStatus' in resource.data) && resource.data.postingStatus == 'UNPOSTED') ||
+        isPeriodOpenForDate(resource.data.date)
+      );
     }
 
     // Post-checkout adjustment history — immutable ledger + Period Lock

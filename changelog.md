@@ -7,6 +7,13 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.7] - 05/12/2026 (Quản lý Phiếu chi Xem/Sửa/Xóa & Trạng thái Chưa ghi sổ UNPOSTED — Đã deploy Production & APK)
+
+### Added
+- `src/components/FinanceSuiteView.tsx`, `src/components/ReportsSuiteView.tsx`, `src/lib/pmsActions.ts`, `src/lib/monthlySummaries.ts`, `src/context/PmsContext.tsx`, `src/types/pms.ts`, `firestore.rules`: bổ sung đầy đủ Xem / Sửa / Xóa phiếu chi (`updateExpenseTransaction`, `deleteExpenseTransaction`, `postUnpostedExpenseTransactions`) kèm đồng bộ hiệu số `delta` vào `monthly_summaries`; tự động treo trạng thái **`Chưa ghi sổ` (`UNPOSTED`)** khi tạo phiếu chi vào kỳ đang khóa (không làm sai lệch báo cáo), khóa cứng Sửa/Xóa phiếu `Đã ghi sổ` trong kỳ đã khóa, và cảnh báo khi `Khóa sổ lại` còn phiếu treo.
+- `scripts/qa_expenses_crud_unposted.mjs`: Playwright Emulator QA (3 kịch bản Desktop `1440×900` & Mobile `390×844`) đạt `EXPENSES_CRUD_UNPOSTED_QA_PASSED`.
+- Deploy `firestore:rules` + `hosting` lên `https://likefamilypms.web.app` (`DIST_EMU_HITS=0`) và đóng gói Android APK `v2.2.7` (`versionCode: 6`): [LikeFamilyPMS_v2.2.7_2026-12-05.apk](./LikeFamilyPMS_v2.2.7_2026-12-05.apk) (`4.51 MB`, `APK_EMU_HITS=0`).
+
 ## [2.2.6] - 05/12/2026 (CRUD Chi phí định kỳ & Mở khóa sổ tạm thời Admin Override — Đã deploy Production)
 
 ### Added

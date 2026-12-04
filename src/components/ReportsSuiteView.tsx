@@ -42,7 +42,7 @@ import {
 } from '../lib/monthlySummaries';
 import { DateInputVN } from './DateInputVN';
 import { PaginationBar, usePagination } from './PaginationBar';
-import { APP_INPUT_CLASS, AppModal } from './AppDialogs';
+import { APP_INPUT_CLASS, AppModal, ConfirmDialog } from './AppDialogs';
 
 export type ReportSubTab =
   | 'overview'
@@ -124,6 +124,7 @@ export const ReportsSuiteView: React.FC<ReportsSuiteViewProps> = ({
   const [unlockModalMonth, setUnlockModalMonth] = useState<string | null>(null);
   const [unlockReason, setUnlockReason] = useState('');
   const [unlockBusy, setUnlockBusy] = useState(false);
+  const [relockConfirmMonth, setRelockConfirmMonth] = useState<{ month: string; unpostedCount: number } | null>(null);
 
   const tempUnlockedMonthlyRows = useMemo(
     () =>
@@ -502,10 +503,16 @@ export const ReportsSuiteView: React.FC<ReportsSuiteViewProps> = ({
     });
   }, [rooms, roomTypes, filteredRevenueBookings, fromDate, toDate]);
 
-  // Expenses in range for P&L
+  // Expenses in range for P&L (strictly exclude UNPOSTED expenses)
   const expenseInRange = useMemo(() => {
     const list = transactions.filter(
-      (t) => t.status === 'active' && t.direction === 'out' && t.type === 'expense' && t.date >= fromDate && t.date <= toDate
+      (t) =>
+        t.status === 'active' &&
+        t.direction === 'out' &&
+        t.type === 'expense' &&
+        t.postingStatus !== 'UNPOSTED' &&
+        t.date >= fromDate &&
+        t.date <= toDate
     );
     const byCat = new Map<string, number>();
     let total = 0;
@@ -1293,6 +1300,20 @@ export const ReportsSuiteView: React.FC<ReportsSuiteViewProps> = ({
                                 data-testid={`relock-month-${m.month}`}
                                 disabled={reconcilingMonth === m.month}
                                 onClick={async () => {
+                                  const unpostedInMonth = transactions.filter(
+                                    (t) =>
+                                      t.status === 'active' &&
+                                      t.type === 'expense' &&
+                                      t.postingStatus === 'UNPOSTED' &&
+                                      t.date.startsWith(m.month)
+                                  );
+                                  if (unpostedInMonth.length > 0) {
+                                    setRelockConfirmMonth({
+                                      month: m.month,
+                                      unpostedCount: unpostedInMonth.length,
+                                    });
+                                    return;
+                                  }
                                   setReconcilingMonth(m.month);
                                   try {
                                     await relockMonthlySummary({
@@ -1384,6 +1405,47 @@ export const ReportsSuiteView: React.FC<ReportsSuiteViewProps> = ({
           />
         </div>
       </AppModal>
+
+      <ConfirmDialog
+        open={Boolean(relockConfirmMonth)}
+        title={`Cảnh báo: Còn phiếu chi Chưa ghi sổ trong kỳ ${relockConfirmMonth?.month || ''}`}
+        message={
+          relockConfirmMonth ? (
+            <span>
+              Kỳ <strong>{relockConfirmMonth.month}</strong> vẫn còn{' '}
+              <strong>{relockConfirmMonth.unpostedCount} phiếu chi</strong> đang ở trạng thái{' '}
+              <strong>Chưa ghi sổ</strong>. Nếu khóa sổ lại ngay, các phiếu này sẽ chưa được tính
+              vào báo cáo tháng. Bạn có muốn tiếp tục khóa sổ lại không?
+            </span>
+          ) : (
+            ''
+          )
+        }
+        variant="danger"
+        confirmLabel="Vẫn khóa sổ lại"
+        busy={Boolean(reconcilingMonth)}
+        onConfirm={async () => {
+          if (!relockConfirmMonth) return;
+          const targetMonth = relockConfirmMonth.month;
+          setReconcilingMonth(targetMonth);
+          try {
+            await relockMonthlySummary({
+              month: targetMonth,
+              actor: { uid: actor.uid, name: actor.name, role: 'owner' },
+              roomCount: rooms.length,
+            });
+            await loadMonthlySummaries();
+            notify(`Đã đối soát & khóa sổ lại kỳ ${targetMonth}.`);
+            setRelockConfirmMonth(null);
+          } catch (err) {
+            notify(err instanceof Error ? err.message : 'Lỗi khóa sổ lại tháng', 'error');
+          } finally {
+            setReconcilingMonth(null);
+          }
+        }}
+        onCancel={() => setRelockConfirmMonth(null)}
+        testId="relock-unposted-warning-confirm"
+      />
 
       {/* 7. DỊCH VỤ */}
       {activeTab === 'services' && (

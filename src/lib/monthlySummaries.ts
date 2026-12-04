@@ -271,11 +271,12 @@ export async function applyMonthlySummaryDelta(params: {
 }
 
 export async function recordTransactionToMonthlySummary(params: {
-  txRecord: Pick<Transaction, 'id' | 'date' | 'direction' | 'type' | 'method' | 'amount' | 'category'>;
+  txRecord: Pick<Transaction, 'id' | 'date' | 'direction' | 'type' | 'method' | 'amount' | 'category' | 'postingStatus'>;
   accountingLockDate?: string | null;
   allowUnlockedOverride?: boolean;
 }): Promise<void> {
   const { txRecord, accountingLockDate, allowUnlockedOverride } = params;
+  if (txRecord.postingStatus === 'UNPOSTED') return;
   if (
     txRecord.type === 'internal_transfer_in' ||
     txRecord.type === 'internal_transfer_out' ||
@@ -486,7 +487,7 @@ export async function rebuildMonthlySummary(
   let otaSettled = 0;
 
   for (const t of monthTransactions) {
-    if (t.status !== 'active') continue;
+    if (t.status !== 'active' || t.postingStatus === 'UNPOSTED') continue;
     const amt = Math.round(t.amount || 0);
     if (t.direction === 'out' && t.type === 'expense') {
       const bucket = classifyExpenseBucket(t.category);
@@ -559,7 +560,7 @@ export async function rebuildMonthlySummary(
     reconciliation: {
       status: 'reconciled',
       sourceBookingCount: metrics.eligibleBookings.length,
-      sourceTxCount: monthTransactions.filter((t) => t.status === 'active').length,
+      sourceTxCount: monthTransactions.filter((t) => t.status === 'active' && t.postingStatus !== 'UNPOSTED').length,
       lastRebuiltAt: now,
       lastRebuiltBy: actorName,
       checksum: computeSummaryChecksum(base),
@@ -642,7 +643,7 @@ export async function rebuildMonthsBatch(
     let otaSettled = 0;
 
     for (const t of monthTx) {
-      if (t.status !== 'active') continue;
+      if (t.status !== 'active' || t.postingStatus === 'UNPOSTED') continue;
       const amt = Math.round(t.amount || 0);
       if (t.direction === 'out' && t.type === 'expense') {
         const bucket = classifyExpenseBucket(t.category);
@@ -702,7 +703,7 @@ export async function rebuildMonthsBatch(
       reconciliation: {
         status: 'reconciled',
         sourceBookingCount: metrics.eligibleBookings.length,
-        sourceTxCount: monthTx.filter((t) => t.status === 'active').length,
+        sourceTxCount: monthTx.filter((t) => t.status === 'active' && t.postingStatus !== 'UNPOSTED').length,
         lastRebuiltAt: now,
         lastRebuiltBy: actorName,
         checksum: computeSummaryChecksum(base),
@@ -817,4 +818,49 @@ export async function relockMonthlySummary(params: {
     timestamp: now,
   });
   return rebuilt[0] || null;
+}
+
+export async function applyExpenseAdjustmentToMonthlySummary(params: {
+  eventKey: string;
+  eventType: string;
+  businessDate: string;
+  category: string;
+  method: Transaction['method'];
+  signedAmountDelta: number;
+  accountingLockDate?: string | null;
+  allowUnlockedOverride?: boolean;
+}): Promise<void> {
+  const {
+    eventKey,
+    eventType,
+    businessDate,
+    category,
+    method,
+    signedAmountDelta,
+    accountingLockDate,
+    allowUnlockedOverride,
+  } = params;
+  const amt = Math.round(signedAmountDelta);
+  if (amt === 0 || !businessDate) return;
+
+  const bucket = classifyExpenseBucket(category);
+  const delta: MonthlySummaryDelta = {
+    expenses: { [bucket]: amt },
+  };
+  if (method !== 'ota_debt') {
+    if (method === 'cash') delta.cashFlow = { cashOut: amt };
+    else delta.cashFlow = { bankOut: amt };
+  }
+  try {
+    await applyMonthlySummaryDelta({
+      eventKey,
+      eventType,
+      businessDate,
+      accountingLockDate,
+      allowUnlockedOverride,
+      delta,
+    });
+  } catch (err) {
+    console.warn('[monthlySummaries] Non-blocking expense adjustment failed:', err);
+  }
 }

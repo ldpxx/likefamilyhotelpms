@@ -25,6 +25,7 @@ import { auth, db, getStaffCreatorAuth, usernameToInternalEmail } from './fireba
 import {
   recordRoomRevenueDeltaToMonthlySummary,
   recordTransactionToMonthlySummary,
+  applyExpenseAdjustmentToMonthlySummary,
 } from './monthlySummaries';
 import {
   applyDeltaOccupancyPlanInBatch,
@@ -2653,14 +2654,18 @@ export async function recordTransaction(params: {
   date?: string;
   accountingLockDate?: string | null;
   allowUnlockedOverride?: boolean;
+  postingStatus?: 'POSTED' | 'UNPOSTED';
   note?: string;
   actor: ActorInfo;
 }): Promise<Transaction> {
   const now = new Date().toISOString();
   const txDate = params.date || todayISO();
-  assertPeriodOpen(txDate, params.accountingLockDate, {
-    allowUnlockedOverride: params.allowUnlockedOverride,
-  });
+  const postingStatus = params.postingStatus || 'POSTED';
+  if (postingStatus !== 'UNPOSTED') {
+    assertPeriodOpen(txDate, params.accountingLockDate, {
+      allowUnlockedOverride: params.allowUnlockedOverride,
+    });
+  }
 
   const txId = generateId('tx');
   const amount = Math.max(0, Math.round(params.amount));
@@ -2677,6 +2682,7 @@ export async function recordTransaction(params: {
     method: params.method,
     date: txDate,
     status: 'active',
+    ...(params.type === 'expense' ? { postingStatus } : {}),
     createdAt: now,
     createdByUid: params.actor.uid,
     createdByName: params.actor.name,
@@ -2704,11 +2710,13 @@ export async function recordTransaction(params: {
     }
   }
   await batch.commit();
-  await recordTransactionToMonthlySummary({
-    txRecord: tx,
-    accountingLockDate: params.accountingLockDate,
-    allowUnlockedOverride: params.allowUnlockedOverride,
-  });
+  if (postingStatus !== 'UNPOSTED') {
+    await recordTransactionToMonthlySummary({
+      txRecord: tx,
+      accountingLockDate: params.accountingLockDate,
+      allowUnlockedOverride: params.allowUnlockedOverride,
+    });
+  }
 
   await writeAuditLog({
     actionType: `tx_${params.type}`,
@@ -2721,6 +2729,192 @@ export async function recordTransaction(params: {
   });
 
   return tx;
+}
+
+export async function updateExpenseTransaction(params: {
+  tx: Transaction;
+  category: string;
+  amount: number;
+  method: PaymentMethod;
+  date: string;
+  note?: string;
+  actor: ActorInfo;
+  accountingLockDate?: string | null;
+  allowUnlockedOverrideOld?: boolean;
+  allowUnlockedOverrideNew?: boolean;
+}): Promise<void> {
+  const {
+    tx,
+    category,
+    amount,
+    method,
+    date,
+    note,
+    actor,
+    accountingLockDate,
+    allowUnlockedOverrideOld,
+    allowUnlockedOverrideNew,
+  } = params;
+  const cleanAmt = Math.max(0, Math.round(amount));
+  const isPosted = tx.postingStatus !== 'UNPOSTED';
+  if (isPosted) {
+    assertPeriodOpen(tx.date, accountingLockDate, {
+      allowUnlockedOverride: allowUnlockedOverrideOld,
+    });
+    assertPeriodOpen(date, accountingLockDate, {
+      allowUnlockedOverride: allowUnlockedOverrideNew,
+    });
+  }
+
+  await updateDoc(doc(db, 'transactions', tx.id), {
+    category,
+    amount: cleanAmt,
+    method,
+    date,
+    note: note?.trim() || '',
+  });
+
+  if (isPosted) {
+    const oldMonth = tx.date.slice(0, 7);
+    const newMonth = date.slice(0, 7);
+    const ts = Date.now();
+    if (
+      oldMonth === newMonth &&
+      tx.category === category &&
+      tx.method === method
+    ) {
+      const netDelta = cleanAmt - Math.round(tx.amount || 0);
+      if (netDelta !== 0) {
+        await applyExpenseAdjustmentToMonthlySummary({
+          eventKey: `exp_edit_${tx.id}_${ts}`,
+          eventType: 'expense_updated',
+          businessDate: date,
+          category,
+          method,
+          signedAmountDelta: netDelta,
+          accountingLockDate,
+          allowUnlockedOverride: allowUnlockedOverrideNew,
+        });
+      }
+    } else {
+      await applyExpenseAdjustmentToMonthlySummary({
+        eventKey: `exp_edit_sub_${tx.id}_${ts}`,
+        eventType: 'expense_updated_subtract_old',
+        businessDate: tx.date,
+        category: tx.category,
+        method: tx.method,
+        signedAmountDelta: -Math.round(tx.amount || 0),
+        accountingLockDate,
+        allowUnlockedOverride: allowUnlockedOverrideOld,
+      });
+      await applyExpenseAdjustmentToMonthlySummary({
+        eventKey: `exp_edit_add_${tx.id}_${ts}`,
+        eventType: 'expense_updated_add_new',
+        businessDate: date,
+        category,
+        method,
+        signedAmountDelta: cleanAmt,
+        accountingLockDate,
+        allowUnlockedOverride: allowUnlockedOverrideNew,
+      });
+    }
+  }
+
+  await writeAuditLog({
+    actionType: 'expense_updated',
+    targetId: tx.id,
+    targetLabel: `${category} — ${cleanAmt.toLocaleString('vi-VN')}đ`,
+    previousState: {
+      category: tx.category,
+      amount: tx.amount,
+      method: tx.method,
+      date: tx.date,
+      note: tx.note || '',
+      postingStatus: tx.postingStatus || 'POSTED',
+    },
+    newState: { category, amount: cleanAmt, method, date, note: note?.trim() || '' },
+    relatedTransactionIds: [tx.id],
+    reason: note?.trim() || 'Chỉnh sửa phiếu chi',
+    actor,
+  });
+}
+
+export async function deleteExpenseTransaction(params: {
+  tx: Transaction;
+  actor: ActorInfo;
+  accountingLockDate?: string | null;
+  allowUnlockedOverride?: boolean;
+}): Promise<void> {
+  const { tx, actor, accountingLockDate, allowUnlockedOverride } = params;
+  const isPosted = tx.postingStatus !== 'UNPOSTED';
+  if (isPosted) {
+    assertPeriodOpen(tx.date, accountingLockDate, { allowUnlockedOverride });
+  }
+
+  await deleteDoc(doc(db, 'transactions', tx.id));
+
+  if (isPosted) {
+    await applyExpenseAdjustmentToMonthlySummary({
+      eventKey: `exp_del_${tx.id}_${Date.now()}`,
+      eventType: 'expense_deleted',
+      businessDate: tx.date,
+      category: tx.category,
+      method: tx.method,
+      signedAmountDelta: -Math.round(tx.amount || 0),
+      accountingLockDate,
+      allowUnlockedOverride,
+    });
+  }
+
+  await writeAuditLog({
+    actionType: 'expense_deleted',
+    targetId: tx.id,
+    targetLabel: `${tx.category} — ${Math.round(tx.amount || 0).toLocaleString('vi-VN')}đ`,
+    previousState: {
+      category: tx.category,
+      amount: tx.amount,
+      method: tx.method,
+      date: tx.date,
+      postingStatus: tx.postingStatus || 'POSTED',
+    },
+    relatedTransactionIds: [tx.id],
+    reason: 'Xóa phiếu chi vận hành',
+    actor,
+  });
+}
+
+export async function postUnpostedExpenseTransactions(params: {
+  txs: Transaction[];
+  actor: ActorInfo;
+  accountingLockDate?: string | null;
+  allowUnlockedOverride?: boolean;
+}): Promise<number> {
+  const { txs, actor, accountingLockDate, allowUnlockedOverride } = params;
+  let postedCount = 0;
+  for (const tx of txs) {
+    if (tx.postingStatus !== 'UNPOSTED') continue;
+    assertPeriodOpen(tx.date, accountingLockDate, { allowUnlockedOverride });
+    await updateDoc(doc(db, 'transactions', tx.id), {
+      postingStatus: 'POSTED',
+    });
+    await recordTransactionToMonthlySummary({
+      txRecord: { ...tx, postingStatus: 'POSTED' },
+      accountingLockDate,
+      allowUnlockedOverride,
+    });
+    postedCount += 1;
+  }
+  if (postedCount > 0) {
+    await writeAuditLog({
+      actionType: 'expense_posted',
+      targetId: txs.map((t) => t.id).join(','),
+      targetLabel: `Ghi sổ ${postedCount} phiếu chi`,
+      relatedTransactionIds: txs.map((t) => t.id),
+      reason: 'Ghi sổ phiếu chi treo sau khi mở khóa kỳ',
+      actor,
+    });
+  }
+  return postedCount;
 }
 
 interface GroupRoomBalanceState {
