@@ -7,6 +7,21 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.5] - 05/12/2026 (Sửa lỗi tự đóng Modal "Bộ lọc & Tuỳ chọn hiển thị" Mobile Calendar, Deploy Web & APK)
+
+### Fixed
+- `src/components/TimelineCalendarView.tsx`: tách `MobileCalendarFilterModal` ra ngoài thân hàm render với state nháp độc lập (`MobileCalendarFilterDraft`), cô lập listener `displayMenuRef` khỏi chế độ Mobile (`!isMobile`), chặn `stopPropagation` trên khung modal, backdrop chỉ đóng khi `e.target === e.currentTarget`, và ghim nút **"Áp dụng & Xem lịch"** (`sticky bottom-0`).
+
+### Verified & Released
+- `scripts/qa_mobile_calendar_filter_modal.mjs`: Playwright trên Firebase Local Emulator (`127.0.0.1`) Mobile `390×844` & Desktop `1440×900` đạt `MOBILE_CALENDAR_FILTER_MODAL_QA_PASSED` (`0` lỗi console, `0px` tràn ngang).
+- Deploy Web App Production lên `https://likefamilypms.web.app` (`DIST_EMU_HITS=0`) và đóng gói [LikeFamilyPMS_v2.2.5_2026-12-05.apk](./LikeFamilyPMS_v2.2.5_2026-12-05.apk) (`versionCode: 4`, `4.51 MB`, `APK_EMU_HITS=0`).
+
+## [2.2.4] - 05/12/2026 (Đóng gói Android APK Capacitor `LikeFamilyPMS_v2.2.4_2026-12-05.apk` & Đồng bộ Icon)
+
+### Added
+- `capacitor.config.ts`, `android/` (`com.likefamilyhotel.pms`, `versionName: "2.2.4"`, `versionCode: 3`): đóng gói toàn bộ giao diện Web `dist/` Production (`Báo cáo` 7 mục, `Tài chính` 7 mục, `calculateBookingPaymentSummaryWithFallback`, nâng cấp `GroupBookingModal` / `BookingCreateModal`) thành file cài đặt `LikeFamilyPMS_v2.2.4_2026-12-05.apk` (`4.51 MB`, `0` tham chiếu Emulator, `0` Firestore Reads/Writes khi build).
+- `scripts/generate_app_icons.mjs`, `public/pwa-192x192.png`, `public/pwa-512x512.png`, `public/apple-touch-icon.png`, `vite.config.ts`, `android/app/src/main/res/`: đồng bộ 100% icon ứng dụng Android APK và Web App/PWA từ cùng nguồn `public/icon.svg` (nền `#1B5E4B`, nhà `#F7F6F3`, chấm vàng `#E6C79C`).
+
 ## [2.2.4] - 04/12/2026 (Nâng cấp Modal Đặt Phòng Đoàn & Modal Đặt phòng mới)
 
 ### Added

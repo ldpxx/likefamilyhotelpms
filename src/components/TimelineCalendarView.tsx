@@ -51,6 +51,272 @@ type ZoomLevel = 'day' | 14 | 30 | 60;
 type TimelineGroupBy = 'floor' | 'room_type' | 'none';
 type TimelineColorBy = 'status' | 'source';
 
+interface MobileCalendarFilterDraft {
+  searchQuery: string;
+  zoomDays: ZoomLevel;
+  roomTypeFilter: string;
+  floorFilter: string;
+  groupBy: TimelineGroupBy;
+  colorBy: TimelineColorBy;
+  showMobileRoomType: boolean;
+}
+
+interface MobileCalendarFilterModalProps {
+  initialDraft: MobileCalendarFilterDraft;
+  roomTypeOptions: Array<{ id: string; name: string }>;
+  floors: string[];
+  onClose: () => void;
+  onApply: (draft: MobileCalendarFilterDraft) => void;
+}
+
+const MobileCalendarFilterModal: React.FC<MobileCalendarFilterModalProps> = ({
+  initialDraft,
+  roomTypeOptions,
+  floors,
+  onClose,
+  onApply,
+}) => {
+  const [draft, setDraft] = useState<MobileCalendarFilterDraft>(initialDraft);
+
+  const hasDraftActiveFilters =
+    draft.floorFilter !== 'all' ||
+    draft.roomTypeFilter !== 'all' ||
+    draft.searchQuery.trim() !== '' ||
+    draft.groupBy !== 'floor';
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/45 flex items-end justify-center p-2"
+      data-testid="calendar-mobile-filter-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Bộ lọc & Hiển thị lịch"
+        data-testid="calendar-display-popover"
+        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+        className="w-full max-w-md max-h-[85dvh] flex flex-col bg-white border border-[#E7E3DA] rounded-2xl shadow-2xl text-[13px] overflow-hidden"
+      >
+        <div className="shrink-0 flex items-center justify-between gap-2 px-4 pt-4 pb-2.5 border-b border-[#F1EFEA] bg-white">
+          <div className="font-semibold text-[#1C1B18] text-[14px]">
+            Bộ lọc & Tuỳ chọn hiển thị
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng bộ lọc"
+            className="w-9 h-9 rounded-lg hover:bg-[#F3F0E9] inline-flex items-center justify-center text-[#57534E]"
+          >
+            <X className="w-4 h-4" strokeWidth={1.75} />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
+          {/* Search */}
+          <div className="relative">
+            <Search
+              className="w-4 h-4 text-[#8A847C] absolute left-3 top-1/2 -translate-y-1/2"
+              strokeWidth={1.5}
+            />
+            <input
+              type="text"
+              value={draft.searchQuery}
+              onChange={(e) => setDraft((prev) => ({ ...prev, searchQuery: e.target.value }))}
+              placeholder="Tìm mã ĐP, tên khách, số phòng..."
+              className="w-full min-h-[40px] pl-9 pr-3 rounded-lg border border-[#E7E3DA] bg-white text-[16px] sm:text-[13px] focus:outline-none focus:border-[#0F5132]"
+            />
+          </div>
+
+          {/* Zoom mode */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-[#8A847C] uppercase">Chế độ xem</div>
+            <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#F3F0E9]">
+              {(
+                [
+                  { id: 'day', label: 'Giờ' },
+                  { id: 14, label: '14 ngày' },
+                  { id: 30, label: '30 ngày' },
+                  { id: 60, label: '60 ngày' },
+                ] as Array<{ id: ZoomLevel; label: string }>
+              ).map((z) => (
+                <button
+                  key={String(z.id)}
+                  type="button"
+                  onClick={() => setDraft((prev) => ({ ...prev, zoomDays: z.id }))}
+                  className={`min-h-[36px] rounded-md text-[12px] font-medium ${
+                    draft.zoomDays === z.id ? 'bg-[#0F5132] text-white' : 'text-[#57534E]'
+                  }`}
+                >
+                  {z.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Filter 1 & 2: Room Type + Floor */}
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-[11px] font-medium text-[#8A847C] mb-1">Loại phòng</label>
+              <select
+                aria-label="Lọc theo loại phòng"
+                value={draft.roomTypeFilter}
+                onChange={(e) => setDraft((prev) => ({ ...prev, roomTypeFilter: e.target.value }))}
+                className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#E7E3DA] bg-white text-[16px] sm:text-[12px]"
+              >
+                <option value="all">Tất cả loại phòng</option>
+                {roomTypeOptions.map((rt) => (
+                  <option key={rt.id} value={rt.id}>
+                    {rt.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-[#8A847C] mb-1">Tầng</label>
+              <select
+                aria-label="Lọc theo tầng"
+                value={draft.floorFilter}
+                onChange={(e) => setDraft((prev) => ({ ...prev, floorFilter: e.target.value }))}
+                className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#E7E3DA] bg-white text-[16px] sm:text-[12px]"
+              >
+                <option value="all">Tất cả tầng</option>
+                {floors.map((f) => (
+                  <option key={f} value={f}>
+                    {f}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Filter 3: Group By */}
+          <div className="space-y-1">
+            <div className="text-[11px] font-medium text-[#8A847C] uppercase">Nhóm danh sách phòng</div>
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#F3F0E9]">
+              {(
+                [
+                  { id: 'floor', label: 'Theo Tầng' },
+                  { id: 'room_type', label: 'Loại phòng' },
+                  { id: 'none', label: 'Tất cả' },
+                ] as Array<{ id: TimelineGroupBy; label: string }>
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setDraft((prev) => ({ ...prev, groupBy: opt.id }))}
+                  className={`min-h-[36px] rounded-md text-[12px] font-medium ${
+                    draft.groupBy === opt.id ? 'bg-white text-[#0F5132] shadow-xs' : 'text-[#57534E]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Filter 4: Display Options */}
+          <div className="space-y-2 pt-1 border-t border-[#F1EFEA]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12px] text-[#1C1B18]">Màu thanh đơn</span>
+              <div className="inline-flex p-0.5 rounded-lg bg-[#F3F0E9] text-[12px]">
+                <button
+                  type="button"
+                  onClick={() => setDraft((prev) => ({ ...prev, colorBy: 'status' }))}
+                  className={`px-2.5 py-1 rounded-md font-medium ${
+                    draft.colorBy === 'status' ? 'bg-white text-[#0F5132]' : 'text-[#57534E]'
+                  }`}
+                >
+                  Trạng thái
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDraft((prev) => ({ ...prev, colorBy: 'source' }))}
+                  className={`px-2.5 py-1 rounded-md font-medium ${
+                    draft.colorBy === 'source' ? 'bg-white text-[#0F5132]' : 'text-[#57534E]'
+                  }`}
+                >
+                  Nguồn đặt
+                </button>
+              </div>
+            </div>
+
+            <label className="flex items-center justify-between gap-3 cursor-pointer text-[12px] text-[#1C1B18]">
+              <span>Hiện tên loại phòng dưới số phòng</span>
+              <input
+                type="checkbox"
+                checked={draft.showMobileRoomType}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, showMobileRoomType: e.target.checked }))
+                }
+                className="accent-[#0F5132] w-4 h-4 shrink-0"
+              />
+            </label>
+          </div>
+
+          {/* Color Legend inside Bottom Sheet */}
+          <div className="p-2.5 rounded-xl bg-[#FAF9F6] border border-[#E7E3DA] space-y-1.5">
+            <div className="text-[11px] font-semibold text-[#57534E]">Chú thích màu & ký hiệu</div>
+            <div className="grid grid-cols-2 gap-1.5 text-[11px] text-[#3F3D37]">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-xs bg-[#0F5132]" /> Đang lưu trú
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-xs bg-[#D97706]" /> Đặt trước
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-xs bg-[#C2410C]" /> Kênh OTA
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-xs bg-[#E6EFF1] border border-[#BFD5DA]" /> Đã trả phòng
+              </span>
+              <span className="inline-flex items-center gap-1 text-[#0F5132]">
+                <Check className="w-3 h-3" strokeWidth={2.2} /> Đã thanh toán đủ
+              </span>
+              <span className="inline-flex items-center gap-1 text-[#D97706]">
+                <Brush className="w-3 h-3" strokeWidth={1.75} /> Phòng bẩn cần dọn
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="sticky bottom-0 shrink-0 px-4 py-3 bg-white border-t border-[#F1EFEA] flex items-center gap-2">
+          {hasDraftActiveFilters && (
+            <button
+              type="button"
+              onClick={() =>
+                setDraft((prev) => ({
+                  ...prev,
+                  floorFilter: 'all',
+                  roomTypeFilter: 'all',
+                  searchQuery: '',
+                  groupBy: 'floor',
+                }))
+              }
+              className="min-h-[42px] px-3.5 rounded-xl border border-[#E7E3DA] bg-white text-[#57534E] font-medium text-[13px]"
+            >
+              Xóa lọc
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onApply(draft)}
+            className="flex-1 min-h-[42px] rounded-xl bg-[#0F5132] hover:bg-[#0B3D26] text-white font-semibold text-[13px]"
+          >
+            Áp dụng & Xem lịch
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const DAY_SLOTS = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22];
 
 function parseTimeToHours(hhmm?: string): number {
@@ -216,7 +482,7 @@ export const TimelineCalendarView: React.FC<TimelineCalendarViewProps> = ({
   }, [showDisplayMenu]);
 
   useEffect(() => {
-    if (!showDisplayMenu) return;
+    if (!showDisplayMenu || isMobile) return;
     const onPointerDown = (e: MouseEvent) => {
       if (displayMenuRef.current && !displayMenuRef.current.contains(e.target as Node)) {
         setShowDisplayMenu(false);
@@ -224,7 +490,7 @@ export const TimelineCalendarView: React.FC<TimelineCalendarViewProps> = ({
     };
     document.addEventListener('mousedown', onPointerDown);
     return () => document.removeEventListener('mousedown', onPointerDown);
-  }, [showDisplayMenu]);
+  }, [showDisplayMenu, isMobile]);
 
   const dates = useMemo(() => {
     const arr: string[] = [];
@@ -900,220 +1166,30 @@ export const TimelineCalendarView: React.FC<TimelineCalendarViewProps> = ({
 
       {/* MOBILE BOTTOM SHEET: ALL 4 FILTERS + DISPLAY OPTIONS + COLOR LEGEND */}
       {showDisplayMenu && isMobile && (
-        <div
-          className="fixed inset-0 z-50 bg-black/45 flex items-end justify-center p-2"
-          onClick={() => setShowDisplayMenu(false)}
-        >
-          <div
-            role="dialog"
-            aria-label="Bộ lọc & Hiển thị lịch"
-            data-testid="calendar-display-popover"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md max-h-[85dvh] overflow-y-auto bg-white border border-[#E7E3DA] rounded-2xl shadow-2xl p-4 space-y-3.5 text-[13px]"
-          >
-            <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#F1EFEA]">
-              <div className="font-semibold text-[#1C1B18] text-[14px]">
-                Bộ lọc & Tuỳ chọn hiển thị
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowDisplayMenu(false)}
-                aria-label="Đóng bộ lọc"
-                className="w-9 h-9 rounded-lg hover:bg-[#F3F0E9] inline-flex items-center justify-center text-[#57534E]"
-              >
-                <X className="w-4 h-4" strokeWidth={1.75} />
-              </button>
-            </div>
-
-            {/* Search */}
-            <div className="relative">
-              <Search
-                className="w-4 h-4 text-[#8A847C] absolute left-3 top-1/2 -translate-y-1/2"
-                strokeWidth={1.5}
-              />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Tìm mã ĐP, tên khách, số phòng..."
-                className="w-full min-h-[40px] pl-9 pr-3 rounded-lg border border-[#E7E3DA] bg-white text-[13px] focus:outline-none focus:border-[#0F5132]"
-              />
-            </div>
-
-            {/* Zoom mode */}
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-[#8A847C] uppercase">Chế độ xem</div>
-              <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#F3F0E9]">
-                {(
-                  [
-                    { id: 'day', label: 'Giờ' },
-                    { id: 14, label: '14 ngày' },
-                    { id: 30, label: '30 ngày' },
-                    { id: 60, label: '60 ngày' },
-                  ] as Array<{ id: ZoomLevel; label: string }>
-                ).map((z) => (
-                  <button
-                    key={String(z.id)}
-                    type="button"
-                    onClick={() => setZoomDays(z.id)}
-                    className={`min-h-[36px] rounded-md text-[12px] font-medium ${
-                      zoomDays === z.id ? 'bg-[#0F5132] text-white' : 'text-[#57534E]'
-                    }`}
-                  >
-                    {z.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Filter 1 & 2: Room Type + Floor */}
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-[11px] font-medium text-[#8A847C] mb-1">Loại phòng</label>
-                <select
-                  aria-label="Lọc theo loại phòng"
-                  value={roomTypeFilter}
-                  onChange={(e) => setRoomTypeFilter(e.target.value)}
-                  className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#E7E3DA] bg-white text-[12px]"
-                >
-                  <option value="all">Tất cả loại phòng</option>
-                  {roomTypeOptions.map((rt) => (
-                    <option key={rt.id} value={rt.id}>
-                      {rt.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-[#8A847C] mb-1">Tầng</label>
-                <select
-                  aria-label="Lọc theo tầng"
-                  value={floorFilter}
-                  onChange={(e) => setFloorFilter(e.target.value)}
-                  className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#E7E3DA] bg-white text-[12px]"
-                >
-                  <option value="all">Tất cả tầng</option>
-                  {floors.map((f) => (
-                    <option key={f} value={f}>
-                      {f}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Filter 3: Group By */}
-            <div className="space-y-1">
-              <div className="text-[11px] font-medium text-[#8A847C] uppercase">Nhóm danh sách phòng</div>
-              <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#F3F0E9]">
-                {(
-                  [
-                    { id: 'floor', label: 'Theo Tầng' },
-                    { id: 'room_type', label: 'Loại phòng' },
-                    { id: 'none', label: 'Tất cả' },
-                  ] as Array<{ id: TimelineGroupBy; label: string }>
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setGroupBy(opt.id)}
-                    className={`min-h-[36px] rounded-md text-[12px] font-medium ${
-                      groupBy === opt.id ? 'bg-white text-[#0F5132] shadow-xs' : 'text-[#57534E]'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Filter 4: Display Options */}
-            <div className="space-y-2 pt-1 border-t border-[#F1EFEA]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[12px] text-[#1C1B18]">Màu thanh đơn</span>
-                <div className="inline-flex p-0.5 rounded-lg bg-[#F3F0E9] text-[12px]">
-                  <button
-                    type="button"
-                    onClick={() => setColorBy('status')}
-                    className={`px-2.5 py-1 rounded-md font-medium ${
-                      colorBy === 'status' ? 'bg-white text-[#0F5132]' : 'text-[#57534E]'
-                    }`}
-                  >
-                    Trạng thái
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setColorBy('source')}
-                    className={`px-2.5 py-1 rounded-md font-medium ${
-                      colorBy === 'source' ? 'bg-white text-[#0F5132]' : 'text-[#57534E]'
-                    }`}
-                  >
-                    Nguồn đặt
-                  </button>
-                </div>
-              </div>
-
-              <label className="flex items-center justify-between gap-3 cursor-pointer text-[12px] text-[#1C1B18]">
-                <span>Hiện tên loại phòng dưới số phòng</span>
-                <input
-                  type="checkbox"
-                  checked={showMobileRoomType}
-                  onChange={(e) => setShowMobileRoomType(e.target.checked)}
-                  className="accent-[#0F5132] w-4 h-4 shrink-0"
-                />
-              </label>
-            </div>
-
-            {/* Color Legend inside Bottom Sheet */}
-            <div className="p-2.5 rounded-xl bg-[#FAF9F6] border border-[#E7E3DA] space-y-1.5">
-              <div className="text-[11px] font-semibold text-[#57534E]">Chú thích màu & ký hiệu</div>
-              <div className="grid grid-cols-2 gap-1.5 text-[11px] text-[#3F3D37]">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-[#0F5132]" /> Đang lưu trú
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-[#D97706]" /> Đặt trước
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-[#C2410C]" /> Kênh OTA
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-[#E6EFF1] border border-[#BFD5DA]" /> Đã trả phòng
-                </span>
-                <span className="inline-flex items-center gap-1 text-[#0F5132]">
-                  <Check className="w-3 h-3" strokeWidth={2.2} /> Đã thanh toán đủ
-                </span>
-                <span className="inline-flex items-center gap-1 text-[#D97706]">
-                  <Brush className="w-3 h-3" strokeWidth={1.75} /> Phòng bẩn cần dọn
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 pt-1">
-              {hasActiveFilters && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFloorFilter('all');
-                    setRoomTypeFilter('all');
-                    setSearchQuery('');
-                    setGroupBy('floor');
-                  }}
-                  className="min-h-[42px] px-3.5 rounded-xl border border-[#E7E3DA] bg-white text-[#57534E] font-medium text-[13px]"
-                >
-                  Xóa lọc
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setShowDisplayMenu(false)}
-                className="flex-1 min-h-[42px] rounded-xl bg-[#0F5132] hover:bg-[#0B3D26] text-white font-semibold text-[13px]"
-              >
-                Áp dụng & Xem lịch
-              </button>
-            </div>
-          </div>
-        </div>
+        <MobileCalendarFilterModal
+          initialDraft={{
+            searchQuery,
+            zoomDays,
+            roomTypeFilter,
+            floorFilter,
+            groupBy,
+            colorBy,
+            showMobileRoomType,
+          }}
+          roomTypeOptions={roomTypeOptions}
+          floors={floors}
+          onClose={() => setShowDisplayMenu(false)}
+          onApply={(next) => {
+            setSearchQuery(next.searchQuery);
+            setZoomDays(next.zoomDays);
+            setRoomTypeFilter(next.roomTypeFilter);
+            setFloorFilter(next.floorFilter);
+            setGroupBy(next.groupBy);
+            setColorBy(next.colorBy);
+            setShowMobileRoomType(next.showMobileRoomType);
+            setShowDisplayMenu(false);
+          }}
+        />
       )}
 
       {/* DESKTOP Legend & Interaction Hint (Completely hidden on Mobile < 768px) */}
