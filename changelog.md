@@ -7,6 +7,15 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.8] - 06/12/2026 (Sửa lỗi Công nợ OTA & hiển thị đoàn nhiều phòng `LIK00718` — Đã deploy Production)
+
+### Fixed
+- `src/lib/utils.ts` & `src/components/OtaReconciliationView.tsx`: chuẩn hóa `otaReceivableAmount` luôn trừ phần `guestPaidAtHotel` đã thu tại quầy (`maxRemainingAfterDeskPaid`); cập nhật `OtaReconciliationView.tsx` chỉ liệt kê và cộng tổng các booking có `otaPendingDebt > 0` từ `calculateBookingPaymentSummaryWithFallback([b], transactions)`, bỏ fallback `|| b.grossRoomTotal`.
+- `src/components/BookingDetailModal.tsx`: hiển thị đầy đủ các chặng phòng trong đoàn ở `Ghi thu cho phòng:` kèm ngày `DD/MM–DD/MM` khi trùng số phòng (`P.404`), gắn nhãn `(Đã thu đủ)` / `(Chờ OTA: ...)`, và phân giải đúng phòng theo `tx.bookingId` trong `Lịch sử thu chi`.
+
+### Verified (Offline)
+- `tests/fixtures/ota-group-lik00718/fixture.json` & `scripts/qa_ota_group_lik00718.mjs`: Playwright Emulator (`127.0.0.1`) Desktop `1440×900` & Mobile `390×844` đạt `OTA_GROUP_LIK00718_QA_PASSED` (`LIK00718`: `3.282.336 đ` / `1.100.000 đ` / `2.182.336 đ`, Đối soát OTA đúng `2` dòng lệch `0đ`); `scripts/test_payment_summary_offline.mjs` đạt `7/7 PASS`.
+
 ## [2.2.7] - 05/12/2026 (Quản lý Phiếu chi Xem/Sửa/Xóa & Trạng thái Chưa ghi sổ UNPOSTED — Đã deploy Production & APK)
 
 ### Added

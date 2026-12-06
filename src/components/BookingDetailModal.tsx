@@ -2639,36 +2639,56 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                     >
                       Cả đoàn ({formatCurrency(scopeTotalBalance)})
                     </button>
-                    {groupSiblings.map((rb) => {
-                      const rbFin = getBookingFinancialSummary(
-                        rb,
-                        scopeTransactions.filter((t) => t.bookingId === rb.id)
-                      );
-                      const isSelected = payScope === 'room' && rb.id === booking.id;
-                      const isOverpaid = rbFin.rawGuestBalanceAtHotel < 0;
-                      const label = isOverpaid
-                        ? `P.${rb.roomNumber} (Dư ${formatCurrency(-rbFin.rawGuestBalanceAtHotel)})`
-                        : `P.${rb.roomNumber} (${formatCurrency(rbFin.guestBalanceAtHotel)})`;
-                      return (
-                        <button
-                          key={rb.id}
-                          type="button"
-                          data-testid={`pay-scope-room-${rb.roomNumber}`}
-                          onClick={() => {
-                            setPayScope('room');
-                            setSelectedRoomId(rb.id);
-                          }}
-                          className={`min-h-[34px] px-2.5 rounded-lg text-[12px] font-mono-num font-semibold ${isSelected
-                            ? 'bg-[#0F5132] text-white'
-                            : isOverpaid
-                              ? 'bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]'
-                              : 'bg-[#FAF9F6] text-[#57534E] border border-[#E7E3DA]'
-                            }`}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
+                    {(() => {
+                      const roomNumCounts = new Map<string, number>();
+                      for (const item of metricsScope) {
+                        roomNumCounts.set(item.roomNumber, (roomNumCounts.get(item.roomNumber) || 0) + 1);
+                      }
+                      return metricsScope.map((rb) => {
+                        const rbFin = getBookingFinancialSummary(
+                          rb,
+                          scopeTransactions.filter((t) => t.bookingId === rb.id)
+                        );
+                        const hasDupRoom = (roomNumCounts.get(rb.roomNumber) || 0) > 1;
+                        const roomTitle = hasDupRoom
+                          ? `P.${rb.roomNumber} · ${formatShortDate(rb.checkIn)}–${formatShortDate(rb.checkOut)}`
+                          : `P.${rb.roomNumber}`;
+                        const isSelected = payScope === 'room' && rb.id === booking.id;
+                        const isOverpaid = rbFin.rawGuestBalanceAtHotel < 0;
+                        const isOtaWaiting = rbFin.otaPendingDebt > 0 && rbFin.guestBalanceAtHotel === 0;
+                        const isPaidFull = rbFin.guestBalanceAtHotel === 0 && rbFin.otaPendingDebt === 0 && !isOverpaid;
+                        const label = isOverpaid
+                          ? `${roomTitle} (Dư ${formatCurrency(-rbFin.rawGuestBalanceAtHotel)})`
+                          : isOtaWaiting
+                            ? `${roomTitle} (Chờ OTA: ${formatCurrency(rbFin.otaPendingDebt)})`
+                            : isPaidFull
+                              ? `${roomTitle} (Đã thu đủ)`
+                              : `${roomTitle} (${formatCurrency(rbFin.guestBalanceAtHotel)})`;
+                        return (
+                          <button
+                            key={rb.id}
+                            type="button"
+                            data-testid={hasDupRoom ? `pay-scope-room-${rb.id}` : `pay-scope-room-${rb.roomNumber}`}
+                            onClick={() => {
+                              setPayScope('room');
+                              setSelectedRoomId(rb.id);
+                            }}
+                            className={`min-h-[34px] px-2.5 rounded-lg text-[12px] font-mono-num font-semibold ${isSelected
+                              ? 'bg-[#0F5132] text-white'
+                              : isOverpaid
+                                ? 'bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]'
+                                : isOtaWaiting
+                                  ? 'bg-[#FFF7ED] text-[#C2410C] border border-[#FED7AA]'
+                                  : isPaidFull
+                                    ? 'bg-[#E8F3EC] text-[#0F5132] border border-[#BBF7D0]'
+                                    : 'bg-[#FAF9F6] text-[#57534E] border border-[#E7E3DA]'
+                              }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      });
+                    })()}
                   </div>
 
                   {hasGroupImbalance && (
@@ -2833,7 +2853,21 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                   </div>
                 ) : (
                   <div className="divide-y divide-[#F1EFEA]">
-                    {scopeTransactions.map((tx) => (
+                    {scopeTransactions.map((tx) => {
+                      const txRoom = tx.bookingId
+                        ? groupSiblings.find((b) => b.id === tx.bookingId)
+                        : undefined;
+                      const dupRoomCount = txRoom
+                        ? groupSiblings.filter((b) => b.roomNumber === txRoom.roomNumber).length
+                        : 0;
+                      const txRoomText = txRoom
+                        ? dupRoomCount > 1
+                          ? `P.${txRoom.roomNumber} · ${formatShortDate(txRoom.checkIn)}–${formatShortDate(txRoom.checkOut)}`
+                          : `P.${txRoom.roomNumber}`
+                        : tx.roomNumber
+                          ? `P.${tx.roomNumber}`
+                          : '';
+                      return (
                       <div
                         key={tx.id}
                         className={`px-4 py-2.5 flex items-center justify-between gap-2 text-[12px] ${tx.status === 'voided_by_undo' ? 'opacity-50 line-through' : ''
@@ -2841,7 +2875,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                       >
                         <div className="min-w-0">
                           <div className="font-medium text-[#1C1B18] truncate">
-                            {tx.category} {tx.roomNumber ? `(P.${tx.roomNumber})` : ''}
+                            {tx.category} {txRoomText ? `(${txRoomText})` : ''}
                           </div>
                           <div className="text-[11px] text-[#8A847C]">
                             {formatDateVN(tx.date)} • {getPaymentMethodLabel(tx.method)} •{' '}
@@ -2872,7 +2906,8 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                             )}
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

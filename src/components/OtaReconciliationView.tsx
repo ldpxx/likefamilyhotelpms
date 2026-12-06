@@ -7,6 +7,7 @@ import { AlertTriangle, Check, CheckCircle2, Landmark, PlusCircle } from 'lucide
 import { usePms } from '../context/PmsContext';
 import type { Booking, OtaAdjustment, OtaPayoutBatch } from '../types/pms';
 import {
+  calculateBookingPaymentSummaryWithFallback,
   formatCurrency,
   formatDateVN,
   getBookingFinancialSummary,
@@ -27,11 +28,12 @@ interface OtaReconciliationViewProps {
 export const OtaReconciliationView: React.FC<OtaReconciliationViewProps> = ({
   onSelectBooking,
 }) => {
-  const { bookings, otaBatches, otaAdjustments, hotelConfig, isAdmin, actor, notify, ensureOtaDataLoaded } = usePms();
+  const { bookings, transactions, otaBatches, otaAdjustments, hotelConfig, isAdmin, actor, notify, ensureOtaDataLoaded, ensureFinanceHistoryLoaded } = usePms();
 
   useEffect(() => {
     void ensureOtaDataLoaded();
-  }, [ensureOtaDataLoaded]);
+    void ensureFinanceHistoryLoaded();
+  }, [ensureOtaDataLoaded, ensureFinanceHistoryLoaded]);
   const [channelFilter, setChannelFilter] = useState('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [excludedAdjIds, setExcludedAdjIds] = useState<string[]>([]);
@@ -200,6 +202,15 @@ export const OtaReconciliationView: React.FC<OtaReconciliationViewProps> = ({
     });
   }, [bookings]);
 
+  const otaPendingByBookingId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const b of bookings) {
+      const sum = calculateBookingPaymentSummaryWithFallback([b], transactions);
+      map.set(b.id, sum.otaPendingDebt);
+    }
+    return map;
+  }, [bookings, transactions]);
+
   const unsettledBookings = useMemo(() => {
     return bookings.filter((b) => {
       const isOtaDebt = b.source === 'ota' || b.paymentMethod === 'ota_debt';
@@ -210,11 +221,12 @@ export const OtaReconciliationView: React.FC<OtaReconciliationViewProps> = ({
           return false;
         }
       }
+      if ((otaPendingByBookingId.get(b.id) ?? 0) <= 0) return false;
       if (channelFilter !== 'all' && (b.otaChannel || b.sourceLabel) !== channelFilter)
         return false;
       return true;
     });
-  }, [bookings, channelFilter]);
+  }, [bookings, channelFilter, otaPendingByBookingId]);
 
   const totalsByChannel = useMemo(() => {
     const map = new Map<string, { count: number; total: number }>();
@@ -228,14 +240,16 @@ export const OtaReconciliationView: React.FC<OtaReconciliationViewProps> = ({
       ) {
         continue;
       }
+      const pending = otaPendingByBookingId.get(b.id) ?? 0;
+      if (pending <= 0) continue;
       const ch = b.otaChannel || b.sourceLabel || 'Công nợ OTA';
       const cur = map.get(ch) || { count: 0, total: 0 };
       cur.count++;
-      cur.total += getBookingFinancialSummary(b).otaPendingDebt || b.grossRoomTotal || 0;
+      cur.total += pending;
       map.set(ch, cur);
     }
     return Array.from(map.entries());
-  }, [bookings]);
+  }, [bookings, otaPendingByBookingId]);
 
   const selectedBookings = useMemo(
     () => unsettledBookings.filter((b) => selectedIds.includes(b.id)),
@@ -253,7 +267,7 @@ export const OtaReconciliationView: React.FC<OtaReconciliationViewProps> = ({
     mapDoc: (d) => d.data() as OtaPayoutBatch,
   });
   const selectedExpectedTotal = selectedBookings.reduce(
-    (s, b) => s + (getBookingFinancialSummary(b).otaPendingDebt || b.grossRoomTotal || 0),
+    (s, b) => s + (otaPendingByBookingId.get(b.id) ?? 0),
     0
   );
 
@@ -522,7 +536,7 @@ export const OtaReconciliationView: React.FC<OtaReconciliationViewProps> = ({
                         {formatDateVN(b.checkIn)} → {formatDateVN(b.checkOut)}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono-num font-semibold text-[#1B5E4B]">
-                        {formatCurrency(b.grossRoomTotal)}
+                        {formatCurrency(otaPendingByBookingId.get(b.id) ?? 0)}
                       </td>
                     </tr>
                   );

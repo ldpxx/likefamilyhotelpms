@@ -347,18 +347,25 @@ export function getBookingFinancialSummary(
 
   let otaReceivableAmount = 0;
   if (isOtaCollect) {
+    const maxRemainingAfterDeskPaid = Math.max(
+      0,
+      Math.round(totalBill - carriedOut - guestPaidAtHotel)
+    );
     if (b.status === 'cancelled' || b.status === 'no_show') {
       otaReceivableAmount =
         b.otaCancelStatus === 'ota_cancel_reconciled'
           ? Math.max(0, Math.round(b.otaCancelAdjustedDebt || 0))
           : 0;
     } else if (typeof b.otaReceivableAmount === 'number' && b.otaReceivableAmount >= 0) {
-      otaReceivableAmount = Math.round(b.otaReceivableAmount);
+      otaReceivableAmount = Math.min(
+        Math.round(b.otaReceivableAmount),
+        maxRemainingAfterDeskPaid
+      );
     } else {
       const excessDeskPaidTowardRoom = Math.max(0, guestPaidAtHotel - guestDeskCharges);
-      otaReceivableAmount = Math.max(
-        0,
-        Math.round((b.grossRoomTotal || 0) - excessDeskPaidTowardRoom)
+      otaReceivableAmount = Math.min(
+        maxRemainingAfterDeskPaid,
+        Math.max(0, Math.round((b.grossRoomTotal || 0) - excessDeskPaidTowardRoom))
       );
     }
   }
