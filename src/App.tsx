@@ -3,7 +3,6 @@ import {
   BarChart3,
   BedDouble,
   Brush,
-  Building2,
   CalendarRange,
   ChevronDown,
   ChevronRight,
@@ -48,7 +47,7 @@ import { APP_INPUT_CLASS, AppModal } from './components/AppDialogs';
 import { undoBookingAction } from './lib/pmsActions';
 import { formatCurrency, formatDateVN, getRoleLabel, getRoomHkStatus, todayISO } from './lib/utils';
 
-export const APP_VERSION = 'v2.3.5';
+export const APP_VERSION = 'v2.3.6';
 
 type NavKey =
   | 'dashboard'
@@ -170,9 +169,11 @@ export const App: React.FC = () => {
         className="min-h-screen bg-[#FAF9F6] flex items-center justify-center p-4"
       >
         <div className="w-full max-w-sm bg-white border border-[#E7E3DA] rounded-2xl p-6 text-center space-y-3 shadow-sm">
-          <div className="w-12 h-12 rounded-2xl bg-[#0F5132] text-white flex items-center justify-center mx-auto shadow-xs">
-            <Building2 className="w-6 h-6" strokeWidth={1.6} />
-          </div>
+          <img
+            src="/icon.svg"
+            alt="Like Family"
+            className="w-12 h-12 rounded-2xl mx-auto shadow-xs"
+          />
           <div className="text-[15px] font-semibold text-[#1C1B18]">Like Family Hotel PMS</div>
           <div className="text-[13px] text-[#57534E]">Đang xác thực phiên đăng nhập...</div>
         </div>
@@ -332,9 +333,11 @@ export const App: React.FC = () => {
                 className="w-12 h-12 rounded-xl object-contain border border-[#E7E3DA] bg-white p-1 shrink-0"
               />
             ) : (
-              <div className="w-12 h-12 rounded-2xl bg-[#0F5132] text-white flex items-center justify-center shrink-0 shadow-xs">
-                <Building2 className="w-6 h-6" strokeWidth={1.6} />
-              </div>
+              <img
+                src="/icon.svg"
+                alt="Like Family"
+                className="w-12 h-12 rounded-2xl shrink-0 shadow-xs"
+              />
             )}
             <div className="min-w-0">
               <div className="text-[16px] font-semibold text-[#1C1B18] truncate">
@@ -509,9 +512,11 @@ export const App: React.FC = () => {
       {/* Desktop Sidebar (248px quiet chrome — Forest Emerald + Warm Cream) */}
       <aside className="no-print hidden lg:flex flex-col w-[248px] shrink-0 bg-white border-r border-[#E7E3DA] h-screen sticky top-0">
         <div className="p-4 border-b border-[#E7E3DA] flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-[#0F5132] text-white flex items-center justify-center shrink-0">
-            <Building2 className="w-4 h-4" strokeWidth={1.5} />
-          </div>
+          <img
+            src="/icon.svg"
+            alt="Like Family"
+            className="w-8 h-8 rounded-lg shrink-0"
+          />
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 min-w-0">
               <div className="text-[14px] font-semibold text-[#1C1B18] truncate">
@@ -683,7 +688,12 @@ export const App: React.FC = () => {
         <div className="fixed inset-0 z-50 lg:hidden bg-black/40 flex">
           <div className="w-64 bg-white h-full flex flex-col p-4">
             <div className="flex items-center justify-between pb-3 border-b border-[#E5E2DC]">
-              <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <img
+                  src="/icon.svg"
+                  alt="Like Family"
+                  className="w-7 h-7 rounded-lg shrink-0"
+                />
                 <span className="font-semibold text-[14px] truncate">{hotelConfig.hotelName}</span>
                 <span className="px-1.5 py-0.5 rounded bg-[#E8F3EC] text-[#0F5132] font-mono-num text-[10px] font-semibold shrink-0">
                   {APP_VERSION}

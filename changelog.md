@@ -7,6 +7,12 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.3.6] - 09/12/2026 (Đồng bộ 100% Icon hiển thị giữa Web App & Android APK)
+
+### Changed
+- `src/App.tsx`, `src/components/LoginScreen.tsx`: sử dụng thống nhất `/icon.svg` (biểu tượng ngôi nhà `#F7F6F3` + điểm nhấn `#E6C79C` trên nền `#1B5E4B`) cho màn hình đăng nhập, Desktop Sidebar và Mobile Drawer thay cho icon `<Building2>`.
+- `android/app/src/main/res/`: gỡ bỏ 2 file vector mặc định cũ của Capacitor (`drawable/ic_launcher_background.xml`, `drawable-v24/ic_launcher_foreground.xml`), tạo lại đồng bộ toàn bộ `mipmap-mdpi..xxxhdpi` (`ic_launcher.png`, `ic_launcher_round.png`, `ic_launcher_foreground.png`), `values/ic_launcher_background.xml` (`#1B5E4B`) và các icon PWA (`public/pwa-192x192.png`, `public/pwa-512x512.png`, `public/apple-touch-icon.png`) từ cùng một nguồn SVG.
+
 ## [2.3.5] - 09/12/2026 (Bổ sung chọn Ngày thanh toán & Chỉnh sửa phiếu thanh toán đơn đặt phòng — Đã deploy Web & APK)
 
 ### Added

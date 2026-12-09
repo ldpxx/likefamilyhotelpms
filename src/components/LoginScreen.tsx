@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Building2, Eye, EyeOff, KeyRound, ShieldAlert, ShieldCheck, User } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, ShieldAlert, ShieldCheck, User } from 'lucide-react';
 import { usePms } from '../context/PmsContext';
 
 interface LoginScreenProps {
@@ -32,9 +32,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onGoToSuperAdmin }) =>
     <div className="min-h-screen bg-[#F7F6F3] flex items-center justify-center p-6">
       <div className="w-full max-w-[440px] bg-white border border-[#E5E2DC] rounded-2xl p-8 shadow-sm">
         <div className="flex items-center gap-3 mb-6">
-          <div className="w-10 h-10 rounded-xl bg-[#1B5E4B] text-white flex items-center justify-center shrink-0">
-            <Building2 className="w-5 h-5" strokeWidth={1.5} />
-          </div>
+          <img
+            src="/icon.svg"
+            alt="Like Family"
+            className="w-10 h-10 rounded-xl shrink-0"
+          />
           <div>
             <h1 className="text-[18px] font-semibold text-[#1C1B18] leading-tight">
               Like Family PMS
