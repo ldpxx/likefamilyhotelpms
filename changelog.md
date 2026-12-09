@@ -7,6 +7,15 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.2.9] - 09/12/2026 (Sửa lỗi AI OCR gọi nhầm `gemini-3.1-flash-image` HTTP 429 — Đã deploy Production)
+
+### Fixed
+- `src/lib/geminiOcr.ts` & `src/components/SettingsAndAdminView.tsx`: loại bỏ toàn bộ model sinh ảnh/chuyên biệt (`-image`, `gemini-3.1-flash-image`, `imagen`, `tts`, `audio`, `embedding`) khỏi `isModelAllowed()` và `/v1beta/models` auto-discovery; ưu tiên chuỗi Vision OCR **`gemini-2.5-flash` → `gemini-2.5-flash-lite` → `gemini-2.0-flash`**, tự chữa lành cache `localStorage`/`preferredModel` cũ, fallback model trên từng key khi gặp `404`/`429`, và hỗ trợ nhập nhiều key theo dấu phẩy/xuống dòng.
+
+### Verified & Released
+- `scripts/qa_gemini_ocr_vision_model.mjs`: Playwright Emulator (`127.0.0.1`) đạt `GEMINI_OCR_VISION_MODEL_QA_PASSED` (`0` request `*-image`, fallback `429` chuẩn, Zero Mock).
+- Build sạch (`DIST_EMU_HITS=0`) và deploy Firebase Hosting lên `https://likefamilypms.web.app`.
+
 ## [2.2.8] - 06/12/2026 (Sửa lỗi Công nợ OTA & hiển thị đoàn nhiều phòng `LIK00718` — Đã deploy Production)
 
 ### Fixed

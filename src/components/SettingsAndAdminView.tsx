@@ -1981,15 +1981,24 @@ export const SettingsAndAdminView: React.FC = () => {
                 <button
                   type="button"
                   onClick={async () => {
-                    if (!newKeyInput.trim()) return;
-                    const next = [
-                      ...apiKeys,
-                      {
-                        key: newKeyInput.trim(),
-                        label: newKeyLabel.trim() || `Key #${apiKeys.length + 1}`,
+                    const parsedKeys = newKeyInput
+                      .split(/[\n,;]+/)
+                      .map((k) => k.trim())
+                      .filter(Boolean);
+                    if (parsedKeys.length === 0) return;
+                    const existingSet = new Set(apiKeys.map((e) => e.key.trim()));
+                    const additions = parsedKeys
+                      .filter((k) => !existingSet.has(k))
+                      .map((k, idx) => ({
+                        key: k,
+                        label:
+                          parsedKeys.length === 1 && newKeyLabel.trim()
+                            ? newKeyLabel.trim()
+                            : `${newKeyLabel.trim() || 'Key'} #${apiKeys.length + idx + 1}`,
                         enabled: true,
-                      },
-                    ];
+                      }));
+                    if (additions.length === 0) return;
+                    const next = [...apiKeys, ...additions];
                     await handleSaveAiKeys(next);
                     setNewKeyInput('');
                     setNewKeyLabel('');

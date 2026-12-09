@@ -5,10 +5,10 @@ import type { GeminiApiKeyEntry, GuestCategory, SystemAiConfig } from '../types/
 
 /**
  * Production-hardened Gemini Vision OCR engine following `gemini-vision-ocr` standards:
- * - Zero hardcoded deprecated models (NEVER gemini-2.0-flash / gemini-1.5-* / gemini-pro-vision)
- * - 4-layer Model Resolver with live `/v1beta/models` auto-discovery & localStorage cache
+ * - Strictly excludes image-generation/audio/TTS/embedding/retired models (NEVER gemini-3.1-flash-image / gemini-1.5-* / gemini-pro-vision)
+ * - Ordered Vision OCR chain: gemini-2.5-flash -> gemini-2.5-flash-lite -> gemini-2.0-flash (+ live /v1beta/models discovery)
+ * - Per-key model fallback on 404/429 + multi-key rotation
  * - Unified runtime config reader across Firestore (`system_config/global_settings`), localStorage & .env
- * - Round-robin API key rotation on 429/401/403
  * - Zero Mock Fallback (never fabricates guest data on errors)
  */
 
@@ -18,26 +18,31 @@ const LS_DISCOVERED_MODELS = 'lfpms_gemini_discovered_models';
 const DISCOVERED_TTL_MS = 15 * 60 * 1000;
 const RAM_CONFIG_TTL_MS = 60 * 1000;
 
-const DEPRECATED_PATTERNS = [
+const BLOCKED_MODEL_PATTERNS = [
   'gemini-1.0',
   'gemini-1.5',
-  'gemini-2.0',
   'gemini-pro-vision',
+  '-image',
+  'image-',
+  'imagen',
+  'nano-banana',
   'embedding',
   'tts',
-  'imagen',
   'veo',
   'audio',
   'live',
   'aqa',
   'gemma',
+  'robotics',
+  'computer-use',
 ];
+
+export const VISION_OCR_DEFAULT_MODEL = 'gemini-2.5-flash';
 
 const MODERN_FALLBACK_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-2.5-pro',
-  'gemini-flash-latest',
+  'gemini-2.0-flash',
 ];
 
 let ramConfigCache: { config: ResolvedAiConfig; loadedAt: number } | null = null;
@@ -97,7 +102,7 @@ function isModelAllowed(modelName: string | undefined | null): boolean {
   if (!modelName) return false;
   const clean = modelName.replace(/^models\//, '').toLowerCase().trim();
   if (!clean.startsWith('gemini')) return false;
-  return !DEPRECATED_PATTERNS.some((bad) => clean.includes(bad));
+  return !BLOCKED_MODEL_PATTERNS.some((bad) => clean.includes(bad));
 }
 
 function parseEnvKeys(): string[] {
@@ -194,9 +199,19 @@ export async function fetchAiRuntimeConfig(opts?: {
   const rawPreferred = cloudData?.preferredModel ? String(cloudData.preferredModel) : undefined;
   const resolved: ResolvedAiConfig = {
     apiKeys: Array.from(keys),
-    preferredModel: isModelAllowed(rawPreferred) ? rawPreferred : undefined,
+    preferredModel: isModelAllowed(rawPreferred) ? rawPreferred : VISION_OCR_DEFAULT_MODEL,
     configLoadError: keys.size === 0 ? configLoadError : undefined,
   };
+
+  // Auto-heal stale/blocked cached model names (e.g. gemini-3.1-flash-image) in localStorage
+  try {
+    const cachedLast = localStorage.getItem(LS_LAST_MODEL);
+    if (cachedLast && !isModelAllowed(cachedLast)) {
+      localStorage.setItem(LS_LAST_MODEL, VISION_OCR_DEFAULT_MODEL);
+    }
+  } catch {
+    // ignore
+  }
 
   ramConfigCache = { config: resolved, loadedAt: now };
   return resolved;
@@ -221,8 +236,9 @@ export async function discoverAvailableGeminiModels(apiKey: string): Promise<str
     const cachedRaw = localStorage.getItem(LS_DISCOVERED_MODELS);
     if (cachedRaw) {
       const parsed = JSON.parse(cachedRaw) as { ts: number; models: string[] };
-      if (Date.now() - parsed.ts < DISCOVERED_TTL_MS && parsed.models.length > 0) {
-        return parsed.models;
+      const cleanCached = (parsed.models || []).filter((m) => isModelAllowed(m));
+      if (Date.now() - parsed.ts < DISCOVERED_TTL_MS && cleanCached.length > 0) {
+        return cleanCached;
       }
     }
   } catch {
@@ -245,13 +261,16 @@ export async function discoverAvailableGeminiModels(apiKey: string): Promise<str
     .map((m) => m.name.replace(/^models\//, ''))
     .filter((name) => isModelAllowed(name));
 
-  // Rank newest flash models first, then pro
+  // Rank proven Vision OCR models first: gemini-2.5-flash -> gemini-2.5-flash-lite -> gemini-2.0-flash
   candidates.sort((a, b) => {
     const score = (n: string) => {
+      if (n === 'gemini-2.5-flash') return 100;
+      if (n === 'gemini-2.5-flash-lite') return 90;
+      if (n === 'gemini-2.0-flash') return 80;
       let s = 0;
       if (n.includes('2.5')) s += 30;
-      if (n.includes('3.')) s += 40;
-      if (n.includes('flash')) s += 20;
+      if (n.includes('2.0')) s += 20;
+      if (n.includes('flash')) s += 15;
       if (n.includes('lite')) s -= 3;
       if (n.includes('latest')) s += 5;
       return s;
@@ -409,21 +428,18 @@ export async function runGuestDocumentOcr(params: {
 
   const triedModels: string[] = [];
   let discoveredOnce = false;
-  const candidateQueue = [...baseModels];
   let lastHttpError: { status: number; message: string } | null = null;
-
   const totalKeys = runtime.apiKeys.length;
-  let keyAttempts = 0;
 
-  while (candidateQueue.length > 0 && keyAttempts < totalKeys * 4) {
-    const model = candidateQueue.shift()!;
-    if (triedModels.includes(model)) continue;
+  for (let k = 0; k < totalKeys; k++) {
+    const keyIdx = (keyRotationCursor + k) % totalKeys;
+    const apiKey = runtime.apiKeys[keyIdx];
+    const perKeyQueue = [...baseModels];
 
-    let keyFailedAll = false;
-    for (let k = 0; k < totalKeys; k++) {
-      const keyIdx = (keyRotationCursor + k) % totalKeys;
-      const apiKey = runtime.apiKeys[keyIdx];
-      keyAttempts++;
+    while (perKeyQueue.length > 0) {
+      const model = perKeyQueue.shift()!;
+      if (!isModelAllowed(model)) continue;
+      if (!triedModels.includes(model)) triedModels.push(model);
 
       try {
         const res = await fetchWithTimeout(
@@ -514,23 +530,21 @@ export async function runGuestDocumentOcr(params: {
           (errBody as { error?: { message?: string } })?.error?.message || `HTTP ${res.status}`;
         lastHttpError = { status: res.status, message: errMsg };
 
-        // 429 or 401/403 -> rotate immediately to next API key
-        if (res.status === 429 || res.status === 401 || res.status === 403) {
+        // 401/403 -> key invalid/denied, immediately rotate to next API key
+        if (res.status === 401 || res.status === 403) {
           keyRotationCursor = (keyIdx + 1) % totalKeys;
-          if (k === totalKeys - 1) {
-            keyFailedAll = true;
-          }
-          continue;
+          break;
         }
 
-        // 404 or deprecated -> clear cached model, discover live models, try next model
+        // 404 or 429 -> clear cached bad model, discover live Vision models once, try next model for this key
         if (
           res.status === 404 ||
+          res.status === 429 ||
           errMsg.toLowerCase().includes('not found') ||
           errMsg.toLowerCase().includes('deprecated') ||
-          errMsg.toLowerCase().includes('no longer available')
+          errMsg.toLowerCase().includes('no longer available') ||
+          errMsg.toLowerCase().includes('limit: 0')
         ) {
-          triedModels.push(model);
           try {
             if (localStorage.getItem(LS_LAST_MODEL) === model) {
               localStorage.removeItem(LS_LAST_MODEL);
@@ -538,51 +552,51 @@ export async function runGuestDocumentOcr(params: {
           } catch {
             // ignore
           }
-          if (!discoveredOnce) {
+          if (res.status === 404 && !discoveredOnce) {
             discoveredOnce = true;
             const liveModels = await discoverAvailableGeminiModels(apiKey);
             for (const lm of liveModels) {
-              if (!triedModels.includes(lm) && !candidateQueue.includes(lm)) {
-                candidateQueue.unshift(lm);
+              if (isModelAllowed(lm) && !perKeyQueue.includes(lm) && lm !== model) {
+                perKeyQueue.push(lm);
               }
             }
           }
-          break;
+          continue;
         }
 
-        // Other HTTP error -> break model loop and report cleanly
-        throw new GeminiOcrError('NETWORK_ERROR', `Lỗi Gemini API (HTTP ${res.status}): ${errMsg}`, {
-          httpStatus: res.status,
-          triedModels: [...triedModels, model],
-        });
+        throw new GeminiOcrError(
+          'NETWORK_ERROR',
+          `Lỗi Gemini API (HTTP ${res.status}, model ${model}): ${errMsg}`,
+          { httpStatus: res.status, triedModels }
+        );
       } catch (err) {
         if (err instanceof GeminiOcrError) throw err;
         const msg = err instanceof Error ? err.message : 'Lỗi kết nối mạng';
-        throw new GeminiOcrError('NETWORK_ERROR', `Không thể kết nối Gemini Vision: ${msg}`, {
-          triedModels: [...triedModels, model],
+        throw new GeminiOcrError('NETWORK_ERROR', `Không thể kết nối Gemini Vision (${model}): ${msg}`, {
+          triedModels,
         });
       }
     }
-
-    if (keyFailedAll && lastHttpError) {
-      if (lastHttpError.status === 429) {
-        throw new GeminiOcrError(
-          'QUOTA_EXCEEDED',
-          `Tất cả ${totalKeys} Gemini API key đều vượt hạn mức (HTTP 429): ${lastHttpError.message}`,
-          { httpStatus: 429, triedModels: [...triedModels, model] }
-        );
-      }
-      throw new GeminiOcrError(
-        'INVALID_API_KEY',
-        `Gemini API Key không hợp lệ hoặc bị từ chối (HTTP ${lastHttpError.status}): ${lastHttpError.message}`,
-        { httpStatus: lastHttpError.status, triedModels: [...triedModels, model] }
-      );
-    }
+    keyRotationCursor = (keyIdx + 1) % totalKeys;
   }
 
+  if (lastHttpError?.status === 429) {
+    throw new GeminiOcrError(
+      'QUOTA_EXCEEDED',
+      `Tất cả ${totalKeys} Gemini API key đều vượt hạn mức (HTTP 429). Đã thử: ${triedModels.join(', ')}. Chi tiết: ${lastHttpError.message}`,
+      { httpStatus: 429, triedModels }
+    );
+  }
+  if (lastHttpError && (lastHttpError.status === 401 || lastHttpError.status === 403)) {
+    throw new GeminiOcrError(
+      'INVALID_API_KEY',
+      `Gemini API Key không hợp lệ hoặc bị từ chối (HTTP ${lastHttpError.status}): ${lastHttpError.message}`,
+      { httpStatus: lastHttpError.status, triedModels }
+    );
+  }
   throw new GeminiOcrError(
     'MODEL_UNAVAILABLE',
-    `Không tìm thấy model Gemini khả dụng (${lastHttpError?.message || 'HTTP 404'}). Đã thử: ${triedModels.join(', ')}`,
+    `Không tìm thấy model Gemini Vision khả dụng (${lastHttpError?.message || 'HTTP 404'}). Đã thử: ${triedModels.join(', ')}`,
     { httpStatus: lastHttpError?.status || 404, triedModels }
   );
 }
