@@ -332,6 +332,65 @@ export async function recordTransactionToMonthlySummary(params: {
   }
 }
 
+function buildBookingTxCashFlowDelta(
+  txRecord: Pick<Transaction, 'direction' | 'method' | 'amount'>,
+  sign: 1 | -1
+): MonthlySummaryDelta | null {
+  const amt = Math.round(txRecord.amount || 0) * sign;
+  if (!amt || txRecord.method === 'ota_debt') return null;
+  if (txRecord.direction === 'in') {
+    const mStr = String(txRecord.method || '');
+    if (mStr === 'cash') return { cashFlow: { cashIn: amt } };
+    if (mStr === 'card' || mStr === 'wechat_pay' || mStr === 'wechat') {
+      return { cashFlow: { cardIn: amt } };
+    }
+    return { cashFlow: { bankIn: amt } };
+  }
+  if (txRecord.direction === 'out') {
+    if (txRecord.method === 'cash') return { cashFlow: { cashOut: amt } };
+    return { cashFlow: { bankOut: amt } };
+  }
+  return null;
+}
+
+export async function recordBookingTransactionEditToMonthlySummary(params: {
+  oldTx: Pick<Transaction, 'id' | 'date' | 'direction' | 'type' | 'method' | 'amount' | 'postingStatus'>;
+  newTx: Pick<Transaction, 'id' | 'date' | 'direction' | 'type' | 'method' | 'amount' | 'postingStatus'>;
+  accountingLockDate?: string | null;
+  allowUnlockedOverrideOld?: boolean;
+  allowUnlockedOverrideNew?: boolean;
+}): Promise<void> {
+  const { oldTx, newTx, accountingLockDate, allowUnlockedOverrideOld, allowUnlockedOverrideNew } = params;
+  if (oldTx.postingStatus === 'UNPOSTED') return;
+  const subDelta = buildBookingTxCashFlowDelta(oldTx, -1);
+  const addDelta = buildBookingTxCashFlowDelta(newTx, 1);
+  const ts = Date.now();
+  try {
+    if (subDelta && oldTx.date) {
+      await applyMonthlySummaryDelta({
+        eventKey: `tx_edit_sub_${oldTx.id}_${ts}`,
+        eventType: `transaction_edit_subtract_${oldTx.type}`,
+        businessDate: oldTx.date,
+        accountingLockDate,
+        allowUnlockedOverride: allowUnlockedOverrideOld,
+        delta: subDelta,
+      });
+    }
+    if (addDelta && newTx.date) {
+      await applyMonthlySummaryDelta({
+        eventKey: `tx_edit_add_${newTx.id}_${ts}`,
+        eventType: `transaction_edit_add_${newTx.type}`,
+        businessDate: newTx.date,
+        accountingLockDate,
+        allowUnlockedOverride: allowUnlockedOverrideNew,
+        delta: addDelta,
+      });
+    }
+  } catch (err) {
+    console.warn('[monthlySummaries] Non-blocking booking tx edit update failed:', err);
+  }
+}
+
 export async function recordOtaAdjustmentToMonthlySummary(params: {
   adjustmentId: string;
   businessDate: string;

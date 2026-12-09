@@ -28,6 +28,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, getStaffCreatorAuth, usernameToInternalEmail } from './firebase';
 import {
+  recordBookingTransactionEditToMonthlySummary,
   recordRoomRevenueDeltaToMonthlySummary,
   recordTransactionToMonthlySummary,
   applyExpenseAdjustmentToMonthlySummary,
@@ -3147,6 +3148,210 @@ export async function rebalanceGroupPayments(params: {
  * internal_transfer_out / internal_transfer_in (0đ refund), then records ONLY the
  * newly collected cash/bank/card/ota_debt onto the remaining deficit rooms.
  */
+export async function updateBookingTransaction(params: {
+  tx: Transaction;
+  scopeBookings: Booking[];
+  scopeTransactions: Transaction[];
+  amount: number;
+  date: string;
+  method: PaymentMethod;
+  targetBookingId: string;
+  note?: string;
+  actor: ActorInfo;
+  isOwnerOrAdmin?: boolean;
+  accountingLockDate?: string | null;
+  allowUnlockedOverrideOld?: boolean;
+  allowUnlockedOverrideNew?: boolean;
+}): Promise<Transaction> {
+  const {
+    tx,
+    scopeBookings,
+    scopeTransactions,
+    amount,
+    date,
+    method,
+    targetBookingId,
+    note,
+    actor,
+    isOwnerOrAdmin,
+    accountingLockDate,
+    allowUnlockedOverrideOld,
+    allowUnlockedOverrideNew,
+  } = params;
+
+  if (tx.status !== 'active') {
+    throw new Error('Không thể chỉnh sửa giao dịch đã hủy/đảo.');
+  }
+  if (tx.type !== 'payment' && tx.type !== 'deposit' && tx.type !== 'refund') {
+    throw new Error('Chỉ hỗ trợ chỉnh sửa phiếu Thu thanh toán, Tiền cọc hoặc Hoàn tiền.');
+  }
+
+  const cleanAmount = Math.round(Number(amount) || 0);
+  if (cleanAmount <= 0) {
+    throw new Error('Số tiền thanh toán phải lớn hơn 0.');
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    throw new Error('Ngày thanh toán không hợp lệ (YYYY-MM-DD).');
+  }
+
+  const targetBooking = scopeBookings.find((b) => b.id === targetBookingId);
+  if (!targetBooking) {
+    throw new Error('Không tìm thấy phòng áp dụng hợp lệ trong đơn/đoàn.');
+  }
+  const sourceBooking = tx.bookingId
+    ? scopeBookings.find((b) => b.id === tx.bookingId)
+    : undefined;
+
+  // Rule 1 & 2: Checked-out bookings require either Reopened billing mode OR Owner/Admin role
+  const checkBookingEditable = (b: Booking | undefined) => {
+    if (!b) return;
+    if (b.status === 'checked_out' && !b.isBillingReopened && !isOwnerOrAdmin) {
+      throw new Error(
+        `Đơn P.${b.roomNumber} đã trả phòng. Vui lòng bấm "Mở lại đơn đã trả phòng" hoặc dùng tài khoản Chủ khách sạn để chỉnh sửa phiếu thanh toán.`
+      );
+    }
+  };
+  checkBookingEditable(sourceBooking);
+  if (targetBooking.id !== sourceBooking?.id) {
+    checkBookingEditable(targetBooking);
+  }
+
+  // Rule 3: Accounting Period Lock on BOTH oldMonth and newMonth
+  assertPeriodOpen(tx.date, accountingLockDate, {
+    allowUnlockedOverride: allowUnlockedOverrideOld,
+  });
+  assertPeriodOpen(date, accountingLockDate, {
+    allowUnlockedOverride: allowUnlockedOverrideNew,
+  });
+
+  const now = new Date().toISOString();
+  const cleanNote = note?.trim() || '';
+  const editEntry = {
+    editedAt: now,
+    editedByUid: actor.uid,
+    editedByName: actor.name,
+    oldAmount: tx.amount,
+    newAmount: cleanAmount,
+    oldDate: tx.date,
+    newDate: date,
+    oldMethod: tx.method,
+    newMethod: method,
+    oldBookingId: tx.bookingId || null,
+    newBookingId: targetBooking.id,
+    oldRoomNumber: tx.roomNumber || null,
+    newRoomNumber: targetBooking.roomNumber,
+    oldNote: tx.note || '',
+    newNote: cleanNote,
+  };
+
+  const updatedTx: Transaction = {
+    ...tx,
+    amount: cleanAmount,
+    date,
+    method,
+    bookingId: targetBooking.id,
+    bookingCode: targetBooking.bookingCode,
+    roomNumber: targetBooking.roomNumber,
+    note: cleanNote,
+    updatedAt: now,
+    updatedByUid: actor.uid,
+    updatedByName: actor.name,
+    editHistory: [...(tx.editHistory || []), editEntry],
+  };
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'transactions', tx.id), {
+    amount: cleanAmount,
+    date,
+    method,
+    bookingId: targetBooking.id,
+    bookingCode: targetBooking.bookingCode,
+    roomNumber: targetBooking.roomNumber,
+    note: cleanNote,
+    updatedAt: now,
+    updatedByUid: actor.uid,
+    updatedByName: actor.name,
+    editHistory: updatedTx.editHistory,
+  });
+
+  // Recompute depositPaid / guestPaid / paidAmount from active deduplicated transactions for affected bookings
+  const affectedIds = new Set<string>(
+    [sourceBooking?.id, targetBooking.id].filter((id): id is string => Boolean(id))
+  );
+  const replacedTxs = scopeTransactions.map((item) => (item.id === tx.id ? updatedTx : item));
+  if (!replacedTxs.some((item) => item.id === tx.id)) {
+    replacedTxs.push(updatedTx);
+  }
+
+  for (const bId of affectedIds) {
+    let depositPaid = 0;
+    let guestPaid = 0;
+    for (const item of replacedTxs) {
+      if (item.status !== 'active' || item.bookingId !== bId) continue;
+      if (item.method === 'ota_debt') continue;
+      if (item.type === 'deposit') {
+        depositPaid += Math.round(item.amount || 0);
+      } else if (item.type === 'payment') {
+        guestPaid += Math.round(item.amount || 0);
+      } else if (item.type === 'refund') {
+        guestPaid -= Math.round(item.amount || 0);
+      } else if (item.type === 'internal_transfer_in' || item.type === 'deposit_transfer_in') {
+        guestPaid += Math.round(item.amount || 0);
+      } else if (item.type === 'internal_transfer_out' || item.type === 'deposit_transfer_out') {
+        guestPaid -= Math.round(item.amount || 0);
+      }
+    }
+    const bookingUpdate: Partial<Booking> = {
+      depositPaid,
+      guestPaid,
+      paidAmount: depositPaid + guestPaid,
+      updatedAt: now,
+    };
+    if (bId === targetBooking.id && method === 'ota_debt') {
+      bookingUpdate.paymentMethod = 'ota_debt';
+      bookingUpdate.otaSettlementStatus = 'unsettled';
+    }
+    batch.update(doc(db, 'bookings', bId), bookingUpdate);
+  }
+
+  await batch.commit();
+
+  await recordBookingTransactionEditToMonthlySummary({
+    oldTx: tx,
+    newTx: updatedTx,
+    accountingLockDate,
+    allowUnlockedOverrideOld,
+    allowUnlockedOverrideNew,
+  });
+
+  await writeAuditLog({
+    actionType: 'edit_payment_transaction',
+    targetId: tx.id,
+    targetLabel: `${tx.category} (P.${targetBooking.roomNumber}) — ${tx.amount.toLocaleString('vi-VN')}đ → ${cleanAmount.toLocaleString('vi-VN')}đ`,
+    previousState: {
+      amount: tx.amount,
+      date: tx.date,
+      method: tx.method,
+      bookingId: tx.bookingId || null,
+      roomNumber: tx.roomNumber || null,
+      note: tx.note || '',
+    },
+    newState: {
+      amount: cleanAmount,
+      date,
+      method,
+      bookingId: targetBooking.id,
+      roomNumber: targetBooking.roomNumber,
+      note: cleanNote,
+    },
+    relatedTransactionIds: [tx.id],
+    reason: cleanNote || 'Chỉnh sửa phiếu thanh toán đơn đặt phòng',
+    actor,
+  });
+
+  return updatedTx;
+}
+
 export async function recordGroupTransaction(params: {
   bookings: Booking[];
   transactions: Transaction[];
@@ -3157,6 +3362,7 @@ export async function recordGroupTransaction(params: {
   method: PaymentMethod;
   date?: string;
   accountingLockDate?: string | null;
+  allowUnlockedOverride?: boolean;
   note?: string;
   actor: ActorInfo;
 }): Promise<{
@@ -3166,7 +3372,9 @@ export async function recordGroupTransaction(params: {
 }> {
   const now = new Date().toISOString();
   const txDate = params.date || todayISO();
-  assertPeriodOpen(txDate, params.accountingLockDate);
+  assertPeriodOpen(txDate, params.accountingLockDate, {
+    allowUnlockedOverride: params.allowUnlockedOverride,
+  });
 
   const totalInputAmount = Math.max(0, Math.round(params.amount));
   if (totalInputAmount <= 0) {
@@ -3343,6 +3551,7 @@ export async function recordGroupTransaction(params: {
     await recordTransactionToMonthlySummary({
       txRecord: tx,
       accountingLockDate: params.accountingLockDate,
+      allowUnlockedOverride: params.allowUnlockedOverride,
     });
   }
 

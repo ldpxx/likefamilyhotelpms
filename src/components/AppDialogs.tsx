@@ -135,14 +135,6 @@ export const AppModal: React.FC<AppModalProps> = ({
     return () => {
       window.removeEventListener('popstate', handlePopState);
       window.removeEventListener('keydown', handleKeyDown);
-      try {
-        const st = window.history.state as { lfpmsDialog?: string } | null;
-        if (st?.lfpmsDialog === testId) {
-          window.history.back();
-        }
-      } catch {
-        // Ignore History API errors
-      }
     };
   }, [open, testId]);
 
@@ -299,14 +291,6 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
     return () => {
       window.removeEventListener('popstate', handlePopState);
       window.removeEventListener('keydown', handleKeyDown);
-      try {
-        const st = window.history.state as { lfpmsDialog?: string } | null;
-        if (st?.lfpmsDialog === testId) {
-          window.history.back();
-        }
-      } catch {
-        // Ignore History API errors
-      }
     };
   }, [open, testId]);
 

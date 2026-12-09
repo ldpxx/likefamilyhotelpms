@@ -282,19 +282,30 @@ service cloud.firestore {
         ) ||
         isPeriodOpenForDate(request.resource.data.date)
       );
-      allow update: if isActiveStaff() && resource.data.type == 'expense' && (
+      allow update: if isNotHousekeepingOnly() && (
         (
-          ('postingStatus' in resource.data) &&
-          resource.data.postingStatus == 'UNPOSTED' &&
-          ('postingStatus' in request.resource.data) &&
-          request.resource.data.postingStatus == 'UNPOSTED'
+          resource.data.type == 'expense' && (
+            (
+              ('postingStatus' in resource.data) &&
+              resource.data.postingStatus == 'UNPOSTED' &&
+              ('postingStatus' in request.resource.data) &&
+              request.resource.data.postingStatus == 'UNPOSTED'
+            ) ||
+            (
+              isPeriodOpenForDate(request.resource.data.date) &&
+              (
+                (('postingStatus' in resource.data) && resource.data.postingStatus == 'UNPOSTED') ||
+                isPeriodOpenForDate(resource.data.date)
+              )
+            )
+          )
         ) ||
         (
-          isPeriodOpenForDate(request.resource.data.date) &&
-          (
-            (('postingStatus' in resource.data) && resource.data.postingStatus == 'UNPOSTED') ||
-            isPeriodOpenForDate(resource.data.date)
-          )
+          resource.data.type in ['payment', 'deposit', 'refund'] &&
+          request.resource.data.type == resource.data.type &&
+          request.resource.data.direction == resource.data.direction &&
+          isPeriodOpenForDate(resource.data.date) &&
+          isPeriodOpenForDate(request.resource.data.date)
         )
       );
       allow delete: if isActiveStaff() && resource.data.type == 'expense' && (

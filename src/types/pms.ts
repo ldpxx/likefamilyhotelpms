@@ -487,6 +487,24 @@ export type TransactionType =
 
 export type PaymentMethod = 'cash' | 'bank_transfer' | 'card' | 'ota_debt';
 
+export interface TransactionEditRecord {
+  editedAt: string;
+  editedByUid: string;
+  editedByName: string;
+  oldAmount: number;
+  newAmount: number;
+  oldDate: string;
+  newDate: string;
+  oldMethod: PaymentMethod;
+  newMethod: PaymentMethod;
+  oldBookingId?: string | null;
+  newBookingId?: string | null;
+  oldRoomNumber?: string | null;
+  newRoomNumber?: string | null;
+  oldNote?: string;
+  newNote?: string;
+}
+
 export interface Transaction {
   id: string;
   bookingId?: string | null;
@@ -511,6 +529,10 @@ export interface Transaction {
   createdAt: string;
   createdByUid: string;
   createdByName: string;
+  updatedAt?: string;
+  updatedByUid?: string;
+  updatedByName?: string;
+  editHistory?: TransactionEditRecord[];
   note?: string;
 }
 

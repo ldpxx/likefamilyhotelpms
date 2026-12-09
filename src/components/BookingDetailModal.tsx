@@ -24,11 +24,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { collection, getDocs, query, where } from 'firebase/firestore';
+import { db } from '../lib/firebase';
 import { usePms } from '../context/PmsContext';
 import type {
   Booking,
   DailyRate,
   FormTemplateType,
+  MonthlySummary,
   PaymentMethod,
   Room,
   ServiceCatalogItem,
@@ -85,6 +88,7 @@ import {
   updateBookingRoomAndCounts,
   updateBookingServiceItem,
   updateBookingStaySchedule,
+  updateBookingTransaction,
   updateHourlySurcharge,
   upsertGuestProfile,
 } from '../lib/pmsActions';
@@ -96,6 +100,7 @@ import { DepositResolutionModal } from './DepositResolutionModal';
 import { UndoCancelModal } from './UndoCancelModal';
 import { PostStayAccountingModal, type PostStayModalMode } from './PostStayAccountingModal';
 import { ReclassifyPaymentModal } from './ReclassifyPaymentModal';
+import { EditPaymentTransactionModal } from './EditPaymentTransactionModal';
 import { DateInputVN } from './DateInputVN';
 import {
   APP_INPUT_CLASS,
@@ -281,8 +286,10 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
   const [payMethod, setPayMethod] = useState<PaymentMethod>(
     rootBooking?.source === 'ota' ? 'ota_debt' : 'bank_transfer'
   );
+  const [payDate, setPayDate] = useState<string>(() => todayISO());
   const [payNote, setPayNote] = useState('');
   const [showInlineQr, setShowInlineQr] = useState(false);
+  const [tempUnlockedMonths, setTempUnlockedMonths] = useState<MonthlySummary[]>([]);
 
   // Transfer & Merge state
   const [transferRoomId, setTransferRoomId] = useState(preselectedTransferRoom?.id || '');
@@ -306,6 +313,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
     allowGroupRoomSelection?: boolean;
   } | null>(null);
   const [reclassifyTx, setReclassifyTx] = useState<(typeof transactions)[number] | null>(null);
+  const [editingTx, setEditingTx] = useState<(typeof transactions)[number] | null>(null);
   const [busy, setBusy] = useState(false);
 
   // Android Back button support (Layer 2: closes BookingDetailModal cleanly without losing Layer 1 Quick-Preview — StrictMode safe)
@@ -364,6 +372,36 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
     if (!siblingIdsKey) return;
     void loadTransactionsForBookings(siblingIdsKey.split(','));
   }, [siblingIdsKey, loadTransactionsForBookings]);
+
+  useEffect(() => {
+    if (tab !== 'payment' || !hotelConfig.accountingLockDate) return;
+    let cancelled = false;
+    getDocs(query(collection(db, 'monthly_summaries'), where('tempUnlocked', '==', true)))
+      .then((snap) => {
+        if (cancelled) return;
+        setTempUnlockedMonths(
+          snap.docs
+            .map((d) => d.data() as MonthlySummary)
+            .filter((m) => m.isLocked === false)
+        );
+      })
+      .catch(() => { });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, hotelConfig.accountingLockDate]);
+
+  const isDateLockedByConfig = (dateStr?: string | null) =>
+    Boolean(dateStr && hotelConfig.accountingLockDate && dateStr <= hotelConfig.accountingLockDate);
+
+  const isDateTempUnlockedForAdmin = (dateStr?: string | null) => {
+    if (!isAdmin || !dateStr || dateStr.length < 7) return false;
+    const m = dateStr.slice(0, 7);
+    return tempUnlockedMonths.some((s) => s.month === m && s.isLocked === false);
+  };
+
+  const isPaymentDateLocked = (dateStr?: string | null) =>
+    isDateLockedByConfig(dateStr) && !isDateTempUnlockedForAdmin(dateStr);
   const syncCurrentScopeBookings = async (
     extraIds: string[] = [],
     options?: { skipTransactions?: boolean }
@@ -954,10 +992,24 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
       notify('Vui lòng nhập số tiền lớn hơn 0', 'warning');
       return;
     }
+    if (!payDate) {
+      notify('Vui lòng chọn ngày thanh toán', 'warning');
+      return;
+    }
+    if (isPaymentDateLocked(payDate)) {
+      const mm = payDate.slice(5, 7);
+      const yyyy = payDate.slice(0, 4);
+      notify(
+        `Ngày thanh toán thuộc kỳ ${mm}/${yyyy} đã khóa sổ. Vui lòng mở khóa kỳ này tại Báo cáo → Báo cáo tháng trước khi ghi nhận.`,
+        'error'
+      );
+      return;
+    }
     if (isGroupPayMode && payType === 'refund') {
       notify('Để hoàn tiền khách, vui lòng chọn từng phòng cụ thể thay vì Cả đoàn', 'warning');
       return;
     }
+    const allowUnlocked = isDateLockedByConfig(payDate) && isDateTempUnlockedForAdmin(payDate);
     setBusy(true);
     try {
       if (isGroupPayMode) {
@@ -969,9 +1021,11 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
           type: payType === 'deposit' ? 'deposit' : 'payment',
           amount: payAmount,
           method: payMethod,
+          date: payDate,
           note: payNote,
           actor,
           accountingLockDate: hotelConfig.accountingLockDate,
+          allowUnlockedOverride: allowUnlocked,
         });
         await syncCurrentScopeBookings(res.updatedBookingIds);
         setPayAmount(0);
@@ -994,9 +1048,11 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                 : 'Thanh toán tiền phòng',
           amount: payAmount,
           method: payMethod,
+          date: payDate,
           note: payNote,
           actor,
           accountingLockDate: hotelConfig.accountingLockDate,
+          allowUnlockedOverride: allowUnlocked,
         });
         await syncCurrentScopeBookings([booking.id]);
         setPayAmount(0);
@@ -1005,6 +1061,47 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Lỗi ghi nhận giao dịch', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveEditedTransaction = async (payload: {
+    tx: (typeof transactions)[number];
+    amount: number;
+    date: string;
+    method: PaymentMethod;
+    targetBookingId: string;
+    note: string;
+  }) => {
+    setBusy(true);
+    try {
+      const allowOld =
+        isDateLockedByConfig(payload.tx.date) && isDateTempUnlockedForAdmin(payload.tx.date);
+      const allowNew =
+        isDateLockedByConfig(payload.date) && isDateTempUnlockedForAdmin(payload.date);
+      await updateBookingTransaction({
+        tx: payload.tx,
+        scopeBookings: metricsScope.length > 0 ? metricsScope : groupSiblings,
+        scopeTransactions,
+        amount: payload.amount,
+        date: payload.date,
+        method: payload.method,
+        targetBookingId: payload.targetBookingId,
+        note: payload.note,
+        actor,
+        isOwnerOrAdmin: isAdmin,
+        accountingLockDate: hotelConfig.accountingLockDate,
+        allowUnlockedOverrideOld: allowOld,
+        allowUnlockedOverrideNew: allowNew,
+      });
+      await syncCurrentScopeBookings(
+        [payload.tx.bookingId || '', payload.targetBookingId].filter(Boolean)
+      );
+      setEditingTx(null);
+      notify('Đã cập nhật phiếu thanh toán & đồng bộ công nợ');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Lỗi cập nhật phiếu thanh toán', 'error');
     } finally {
       setBusy(false);
     }
@@ -2786,22 +2883,44 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                     <option value="card">Quẹt thẻ</option>
                     <option value="ota_debt">Công nợ OTA</option>
                   </select>
+                  <div>
+                    <input
+                      type="date"
+                      value={payDate}
+                      onChange={(e) => setPayDate(e.target.value)}
+                      data-testid="payment-date-input"
+                      aria-label="Ngày thanh toán"
+                      className="w-full min-h-[40px] sm:h-9 px-3 rounded-lg border border-[#E7E3DA] bg-white text-[16px] sm:text-[13px] font-mono-num"
+                    />
+                  </div>
+                </div>
+
+                {isPaymentDateLocked(payDate) && (
+                  <div
+                    data-testid="payment-date-lock-warning"
+                    className="rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] px-3 py-2 text-[12px] text-[#B91C1C]"
+                  >
+                    Ngày thanh toán thuộc kỳ {payDate.slice(5, 7)}/{payDate.slice(0, 4)} đã khóa sổ. Vui lòng mở khóa kỳ này tại <strong>Báo cáo → Báo cáo tháng</strong> trước khi ghi nhận.
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={payNote}
+                    onChange={(e) => setPayNote(e.target.value)}
+                    placeholder="Ghi chú phiếu thu (tùy chọn)..."
+                    className="flex-1 min-h-[40px] sm:h-9 px-3 rounded-lg border border-[#E7E3DA] bg-white text-[16px] sm:text-[12px]"
+                  />
                   <button
                     type="submit"
-                    disabled={busy}
-                    className="min-h-[40px] sm:h-9 px-4 rounded-lg bg-[#0F5132] hover:bg-[#0B3D26] text-white text-[13px] font-semibold"
+                    disabled={busy || isPaymentDateLocked(payDate)}
+                    data-testid="record-payment-submit-btn"
+                    className="min-h-[40px] sm:h-9 px-4 rounded-lg bg-[#0F5132] hover:bg-[#0B3D26] disabled:opacity-50 disabled:cursor-not-allowed text-white text-[13px] font-semibold shrink-0"
                   >
                     Ghi nhận giao dịch
                   </button>
                 </div>
-
-                <input
-                  type="text"
-                  value={payNote}
-                  onChange={(e) => setPayNote(e.target.value)}
-                  placeholder="Ghi chú phiếu thu (tùy chọn)..."
-                  className="w-full h-9 px-3 rounded-lg border border-[#E7E3DA] bg-white text-[12px]"
-                />
 
                 {showInlineQr && effectivePayTargetBalance > 0 && vietQrUrl && (
                   <div className="pt-3 flex flex-col items-center gap-1.5 border-t border-[#E7E3DA] text-center">
@@ -2882,7 +3001,7 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                             {tx.createdByName}
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <span
                             className={`font-mono-num font-semibold ${tx.direction === 'in' ? 'text-[#15803D]' : 'text-[#B91C1C]'
                               }`}
@@ -2890,6 +3009,23 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
                             {tx.direction === 'in' ? '+' : '-'}
                             {formatCurrency(tx.amount)}
                           </span>
+                          {tx.status === 'active' &&
+                            (tx.type === 'payment' || tx.type === 'deposit' || tx.type === 'refund') && (
+                              <button
+                                type="button"
+                                data-testid={`edit-tx-btn-${tx.id}`}
+                                onClick={() => setEditingTx(tx)}
+                                title={
+                                  isPaymentDateLocked(tx.date)
+                                    ? `Kỳ ${tx.date.slice(5, 7)}/${tx.date.slice(0, 4)} đã khóa sổ`
+                                    : 'Chỉnh sửa phiếu thanh toán'
+                                }
+                                className="h-7 px-2 rounded border border-[#E5E2DC] hover:border-[#0F5132] text-[10px] text-[#1C1B18] inline-flex items-center gap-1"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Sửa</span>
+                              </button>
+                            )}
                           {isAdmin &&
                             tx.type !== 'reclassification_in' &&
                             tx.type !== 'reclassification_out' &&
@@ -3162,6 +3298,18 @@ export const BookingDetailModal: React.FC<BookingDetailModalProps> = ({
         <ReclassifyPaymentModal
           tx={reclassifyTx}
           onClose={() => setReclassifyTx(null)}
+        />
+      )}
+
+      {editingTx && (
+        <EditPaymentTransactionModal
+          tx={editingTx}
+          scopeBookings={metricsScope.length > 0 ? metricsScope : groupSiblings}
+          isPeriodLocked={isPaymentDateLocked}
+          isAdmin={isAdmin}
+          saving={busy}
+          onClose={() => setEditingTx(null)}
+          onSave={handleSaveEditedTransaction}
         />
       )}
 

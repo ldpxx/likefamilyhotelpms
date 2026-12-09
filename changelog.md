@@ -7,6 +7,17 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.3.5] - 09/12/2026 (Bổ sung chọn Ngày thanh toán & Chỉnh sửa phiếu thanh toán đơn đặt phòng — Đã deploy Web & APK)
+
+### Added
+- `src/components/BookingDetailModal.tsx`: thêm ô chọn **Ngày thanh toán** (`<input type="date">` 16px, mặc định hôm nay) khi ghi nhận giao dịch mới kèm kiểm tra khóa sổ ngay khi chọn; bổ sung nút **Sửa** trên từng phiếu hợp lệ trong `Lịch sử thu chi`.
+- `src/components/EditPaymentTransactionModal.tsx` & `src/lib/pmsActions.ts` (`updateBookingTransaction`): cho phép sửa số tiền, ngày thanh toán, phương thức, phòng áp dụng (trong cùng đoàn) và ghi chú trực tiếp trên `transactions/{txId}` (lưu `editHistory` + `audit_logs`), tự động đồng bộ lại `depositPaid`/`guestPaid`/`paidAmount` trên `bookings` bị ảnh hưởng và chênh lệch `monthly_summaries` (cả `oldMonth` & `newMonth`); chặn chặt đơn `checked_out` chưa mở lại (trừ Chủ KS) và kỳ đã khóa sổ.
+
+### Fixed
+- `firestore.rules`: mở quyền `update` trên `transactions/{txId}` cho phiếu `payment`/`deposit`/`refund` khi cả ngày cũ và ngày mới đều thuộc kỳ mở khóa (`isNotHousekeepingOnly()`).
+- `src/components/AppDialogs.tsx`: gỡ `window.history.back()` khỏi cleanup `useEffect` của `AppModal`/`ConfirmDialog` để tránh React StrictMode tự đóng modal vừa mở.
+- Playwright Emulator (`qa_payment_date_edit_tx.mjs`, Desktop `1440×900` & Mobile `390×844`) đạt **`PAYMENT_DATE_AND_EDIT_TX_QA_PASSED`** (`0` lỗi console, `0px` tràn ngang).
+
 ## [2.3.4] - 09/12/2026 (Fix lỗi `Unsupported field value: undefined` & Nâng cấp AI OCR đọc ngày viết tay trên dấu mộc nhập cảnh)
 
 ### Fixed
