@@ -7,6 +7,15 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.3.2] - 09/12/2026 (Hiển thị mã phiên bản cạnh tên Like Family & Self-destructing SW cho Android APK)
+
+### Added
+- `src/App.tsx`: bổ sung hằng số `APP_VERSION = 'v2.3.2'` và badge `v2.3.2` (`data-testid="app-version-badge"`) hiển thị trực tiếp cạnh tên `Like Family` ở cả 3 vị trí: Desktop Sidebar, Mobile Drawer và Main Header.
+
+### Fixed
+- `android/app/src/main/assets/public/sw.js` & `android/app/build.gradle`: thay thế việc xóa `sw.js` (vốn khiến Service Worker Workbox cũ từ APK trước vẫn sống sót khi fetch `sw.js` bị 404) bằng **self-destructing `sw.js`** (`self.skipWaiting()`, xóa toàn bộ `caches`, `self.registration.unregister()`, reload các client đang mở) để ép Android WebView tự giải phóng cache cũ ngay khi cài đè APK.
+- Deploy Web App (`https://likefamilypms.web.app`, `6.03s`, `DIST_EMU_HITS=0`) và xuất [LikeFamilyPMS_Housekeeping_v2.3.2_2026-12-09.apk](./LikeFamilyPMS_Housekeeping_v2.3.2_2026-12-09.apk) (`versionCode: 9`, `4,734,983 bytes` / `4.52 MB`, `hasVer=True`, `hasHK=True`, `has25Flash=True`, `has31Img=False`, `hasEmu=False`).
+
 ## [2.3.1] - 09/12/2026 (Loại bỏ Service Worker cache cũ trong Android APK — Đã xuất APK mới)
 
 ### Fixed

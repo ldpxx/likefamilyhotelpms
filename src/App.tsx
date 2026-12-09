@@ -48,6 +48,8 @@ import { APP_INPUT_CLASS, AppModal } from './components/AppDialogs';
 import { undoBookingAction } from './lib/pmsActions';
 import { formatCurrency, formatDateVN, getRoleLabel, getRoomHkStatus, todayISO } from './lib/utils';
 
+export const APP_VERSION = 'v2.3.2';
+
 type NavKey =
   | 'dashboard'
   | 'rooms'
@@ -511,10 +513,15 @@ export const App: React.FC = () => {
             <Building2 className="w-4 h-4" strokeWidth={1.5} />
           </div>
           <div className="min-w-0">
-            <div className="text-[14px] font-semibold text-[#1C1B18] truncate">
-              {hotelConfig.hotelName}
+            <div className="flex items-center gap-1.5 min-w-0">
+              <div className="text-[14px] font-semibold text-[#1C1B18] truncate">
+                {hotelConfig.hotelName}
+              </div>
+              <span className="px-1.5 py-0.5 rounded bg-[#E8F3EC] text-[#0F5132] font-mono-num text-[10px] font-semibold shrink-0">
+                {APP_VERSION}
+              </span>
             </div>
-            <div className="text-[11px] text-[#8A847C]">Like Family PMS</div>
+            <div className="text-[11px] text-[#8A847C]">Like Family PMS · {APP_VERSION}</div>
           </div>
         </div>
 
@@ -676,7 +683,12 @@ export const App: React.FC = () => {
         <div className="fixed inset-0 z-50 lg:hidden bg-black/40 flex">
           <div className="w-64 bg-white h-full flex flex-col p-4">
             <div className="flex items-center justify-between pb-3 border-b border-[#E5E2DC]">
-              <span className="font-semibold text-[14px]">{hotelConfig.hotelName}</span>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="font-semibold text-[14px] truncate">{hotelConfig.hotelName}</span>
+                <span className="px-1.5 py-0.5 rounded bg-[#E8F3EC] text-[#0F5132] font-mono-num text-[10px] font-semibold shrink-0">
+                  {APP_VERSION}
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
@@ -742,7 +754,13 @@ export const App: React.FC = () => {
             >
               <Menu className="w-4 h-4" strokeWidth={1.5} />
             </button>
-            <h1 className="text-[16px] font-semibold text-[#1C1B18]">{activeTitle}</h1>
+            <h1 className="text-[16px] font-semibold text-[#1C1B18] truncate">{activeTitle}</h1>
+            <span
+              data-testid="app-version-badge"
+              className="px-1.5 py-0.5 rounded bg-[#E8F3EC] text-[#0F5132] font-mono-num text-[10px] font-semibold shrink-0"
+            >
+              {APP_VERSION}
+            </span>
             <span className="hidden sm:inline text-[12px] font-mono-num text-[#8A847C]">
               Hôm nay: {formatDateVN(todayISO())}
             </span>
