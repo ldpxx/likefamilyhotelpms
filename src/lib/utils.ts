@@ -644,6 +644,15 @@ export function getRoleLabel(role: StaffRole): string {
   return map[role] || role;
 }
 
+export function getRoomHkStatus(room: {
+  hkStatus?: string;
+  housekeepingStatus?: string;
+}): 'clean' | 'dirty' | 'cleaning' | 'maintenance' {
+  const raw = (room.hkStatus || room.housekeepingStatus || 'clean').toLowerCase();
+  if (raw === 'dirty' || raw === 'cleaning' || raw === 'maintenance') return raw;
+  return 'clean';
+}
+
 export function getSourceLabel(
   source: Booking['source'],
   otaChannel?: string | null,

@@ -7,6 +7,17 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.3.0] - 09/12/2026 (Phân hệ Buồng phòng toàn diện, Phân quyền cô lập & Sửa trực tiếp trên Calendar — Đã deploy Web & APK)
+
+### Added
+- `src/components/HousekeepingView.tsx`: trang quản lý Buồng phòng chuyên biệt với thuật toán xếp hạng 4 tầng ưu tiên (`urgent_arrival` theo `checkInTime` → `dirty_vacant` → `stayover` kèm nút `Đã dọn lưu trú hôm nay` → `clean_or_maint`), lọc 7 trạng thái, chuyển chế độ `Theo thứ tự Ưu tiên` / `Theo Tầng`, và cụm nút thao tác 1 chạm (`Bắt đầu dọn`, `Đã dọn xong`, `Báo bẩn`, `Bảo trì`, `+ Ghi chú`).
+- `src/components/TimelineCalendarView.tsx`: biến cột số phòng bên trái Lịch Calendar thành nút chạm 1 chạm (`min-h-[40px]`) mở `CalendarRoomHkQuickEditor` (Desktop Popover / Mobile Bottom Sheet cô lập) cập nhật trạng thái & ghi chú buồng phòng tức thì (`1` Firestore Write).
+- `src/App.tsx`, `firestore.rules`, `src/lib/pmsActions.ts`, `src/lib/utils.ts`, `src/types/pms.ts`: cô lập hoàn toàn giao diện & quyền ghi Firestore cho tài khoản `role: 'housekeeping'`; tự động báo bẩn (`hkStatus: 'dirty'`, `housekeepingStatus: 'DIRTY'`, `housekeepingNote: 'Khách vừa trả phòng'`) khi Check-out; sửa lỗi `prevState.netRoomTotal` `undefined` trong `checkOutBooking()`.
+
+### Verified & Released
+- `scripts/qa_housekeeping_suite.mjs`: Playwright Emulator (`127.0.0.1`) Desktop `1440×900` & Mobile `390×844` đạt `HOUSEKEEPING_SUITE_QA_PASSED` (`0` lỗi console, `0px` tràn ngang).
+- Deploy `firestore:rules` + `hosting` lên `https://likefamilypms.web.app` (`DIST_EMU_HITS=0`) và đóng gói Android APK `v2.3.0` (`versionCode: 7`): [LikeFamilyPMS_Housekeeping_v2.3.0_2026-12-09.apk](./LikeFamilyPMS_Housekeeping_v2.3.0_2026-12-09.apk) (`4.52 MB`, `APK_EMU_HITS=0`).
+
 ## [2.2.9] - 09/12/2026 (Sửa lỗi AI OCR gọi nhầm `gemini-3.1-flash-image` HTTP 429 — Đã deploy Production)
 
 ### Fixed

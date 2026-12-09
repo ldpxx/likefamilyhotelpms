@@ -11,15 +11,17 @@ import {
   Clock,
   Globe,
   Menu,
+  MessageSquare,
   MoveHorizontal,
   Plus,
   Search,
   SlidersHorizontal,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import { usePms } from '../context/PmsContext';
-import type { Booking, Room } from '../types/pms';
+import type { Booking, HousekeepingStatus, Room } from '../types/pms';
 import {
   addDays,
   calculateBookingPaymentSummaryWithFallback,
@@ -29,6 +31,7 @@ import {
   formatShortDate,
   getBookingGuestBalance,
   getPaymentMethodLabel,
+  getRoomHkStatus,
   getSourceLabel,
   getStatusLabel,
   getWeekdayLabelVN,
@@ -36,6 +39,7 @@ import {
   normalizeVietnamese,
   todayISO,
 } from '../lib/utils';
+import { updateRoomHkStatus } from '../lib/pmsActions';
 import { isRoomBlockedByMaintenance } from '../lib/revenueMetrics';
 import { DateInputVN } from './DateInputVN';
 
@@ -317,6 +321,176 @@ const MobileCalendarFilterModal: React.FC<MobileCalendarFilterModalProps> = ({
   );
 };
 
+interface CalendarRoomHkQuickEditorProps {
+  room: Room;
+  contextBooking?: Booking | null;
+  isMobile: boolean;
+  anchorRect?: { top: number; bottom: number; left: number } | null;
+  onClose: () => void;
+  onSave: (status: HousekeepingStatus, note: string) => Promise<void>;
+}
+
+const CalendarRoomHkQuickEditor: React.FC<CalendarRoomHkQuickEditorProps> = ({
+  room,
+  contextBooking,
+  isMobile,
+  anchorRect,
+  onClose,
+  onSave,
+}) => {
+  const [statusDraft, setStatusDraft] = useState<HousekeepingStatus>(() => getRoomHkStatus(room));
+  const [noteDraft, setNoteDraft] = useState<string>(() => room.housekeepingNote ?? room.note ?? '');
+  const [saving, setSaving] = useState(false);
+
+  const statusOptions: Array<{
+    id: HousekeepingStatus;
+    label: string;
+    activeCls: string;
+    idleCls: string;
+  }> = [
+    {
+      id: 'clean',
+      label: 'Sạch',
+      activeCls: 'bg-[#0F5132] text-white border-[#0F5132]',
+      idleCls: 'bg-[#E8F3EC]/60 text-[#0F5132] border-[#BBF7D0]',
+    },
+    {
+      id: 'dirty',
+      label: 'Phòng bẩn',
+      activeCls: 'bg-[#D97706] text-white border-[#D97706]',
+      idleCls: 'bg-[#FEF3C7]/70 text-[#B45309] border-[#FDE68A]',
+    },
+    {
+      id: 'cleaning',
+      label: 'Đang dọn',
+      activeCls: 'bg-[#0369A1] text-white border-[#0369A1]',
+      idleCls: 'bg-[#E0F2FE]/70 text-[#0369A1] border-[#BAE6FD]',
+    },
+    {
+      id: 'maintenance',
+      label: 'Bảo trì',
+      activeCls: 'bg-[#4B5563] text-white border-[#4B5563]',
+      idleCls: 'bg-[#F3F4F6] text-[#4B5563] border-[#D1D5DB]',
+    },
+  ];
+
+  const desktopStyle: React.CSSProperties | undefined =
+    !isMobile && anchorRect
+      ? {
+          position: 'fixed',
+          top: Math.max(12, Math.min(anchorRect.bottom + 4, window.innerHeight - 360)),
+          left: Math.max(12, Math.min(anchorRect.left, window.innerWidth - 348)),
+        }
+      : undefined;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await onSave(statusDraft, noteDraft.trim());
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className={`fixed inset-0 z-50 ${
+        isMobile ? 'bg-black/45 flex items-end justify-center p-2' : 'bg-black/15'
+      }`}
+      data-testid="calendar-hk-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <form
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Trạng thái phòng P.${room.roomNumber}`}
+        data-testid="calendar-hk-editor"
+        style={desktopStyle}
+        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+        onSubmit={(e) => void handleSubmit(e)}
+        className={`bg-white border border-[#E7E3DA] rounded-2xl shadow-2xl p-4 space-y-3 text-[13px] ${
+          isMobile ? 'w-full max-w-md max-h-[85dvh] overflow-y-auto' : 'w-[332px]'
+        }`}
+      >
+        <div className="flex items-start justify-between gap-2 pb-2 border-b border-[#F1EFEA]">
+          <div className="min-w-0">
+            <div className="font-semibold text-[#1C1B18] text-[14px]">
+              Phòng P.{room.roomNumber} — {room.roomTypeName} ({room.floor})
+            </div>
+            {contextBooking && (
+              <div className="text-[11px] text-[#57534E] mt-0.5 truncate">
+                {contextBooking.status === 'in_house'
+                  ? `Đang ở: ${contextBooking.primaryGuestName}`
+                  : `Sắp đến: ${contextBooking.primaryGuestName} (${contextBooking.checkInTime || '14:00'})`}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng cập nhật buồng phòng"
+            className="w-8 h-8 rounded-lg hover:bg-[#F3F0E9] inline-flex items-center justify-center text-[#57534E] shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          {statusOptions.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              data-testid={`calendar-hk-opt-${opt.id}`}
+              onClick={() => setStatusDraft(opt.id)}
+              className={`min-h-[42px] px-3 rounded-xl border text-[12px] font-semibold transition-colors ${
+                statusDraft === opt.id ? opt.activeCls : opt.idleCls
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div>
+          <label className="block text-[11px] font-medium text-[#8A847C] mb-1">
+            Ghi chú buồng phòng
+          </label>
+          <input
+            type="text"
+            value={noteDraft}
+            onChange={(e) => setNoteDraft(e.target.value)}
+            placeholder="VD: Thay ga, hỏng vòi sen..."
+            className="w-full min-h-[40px] px-3 rounded-xl border border-[#E7E3DA] bg-white text-[16px] sm:text-[13px] focus:outline-none focus:border-[#0F5132]"
+          />
+        </div>
+
+        <div className="sticky bottom-0 pt-1 flex items-center gap-2 bg-white">
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-[40px] px-3.5 rounded-xl border border-[#E7E3DA] text-[#57534E] font-medium text-[12px]"
+          >
+            Hủy
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            data-testid="calendar-hk-save-btn"
+            className="flex-1 min-h-[40px] rounded-xl bg-[#0F5132] hover:bg-[#0B3D26] text-white font-semibold text-[13px] disabled:opacity-45"
+          >
+            {saving ? 'Đang lưu...' : 'Lưu cập nhật'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
+
 const DAY_SLOTS = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22];
 
 function parseTimeToHours(hhmm?: string): number {
@@ -337,7 +511,11 @@ export const TimelineCalendarView: React.FC<TimelineCalendarViewProps> = ({
   onOpenMobileMenu,
   onOpenNewBooking,
 }) => {
-  const { activeRooms: rooms, roomTypes, bookings, maintenances, transactions, loadBookingsWindow } = usePms();
+  const { activeRooms: rooms, roomTypes, bookings, maintenances, transactions, actor, notify, loadBookingsWindow } = usePms();
+  const [editingHkRoom, setEditingHkRoom] = useState<{
+    room: Room;
+    anchorRect: { top: number; bottom: number; left: number } | null;
+  } | null>(null);
   const getHotBookingBalance = (b: Booking) => {
     const scope = b.groupId ? bookings.filter((x) => x.groupId === b.groupId) : [b];
     const sum = calculateBookingPaymentSummaryWithFallback(scope, transactions);
@@ -1649,60 +1827,96 @@ export const TimelineCalendarView: React.FC<TimelineCalendarViewProps> = ({
                         data-testid={`calendar-room-row-${room.roomNumber}`}
                         className={`flex border-b border-[#E7E3DA] relative ${rowHeightClass} bg-white`}
                       >
-                        {/* Sticky Left Room Cell (56px compact on mobile, 148px on desktop) */}
-                        <div
+                        {/* Sticky Left Room Cell (clickable for 1-tap Housekeeping update) */}
+                        <button
+                          type="button"
                           style={{ width: stickyWidth }}
                           data-testid={`calendar-room-cell-${room.roomNumber}`}
-                          className={`sticky left-0 z-20 bg-white border-r border-[#E7E3DA] shadow-[2px_0_6px_-2px_rgba(28,27,24,0.08)] flex items-center justify-between shrink-0 ${
+                          onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setEditingHkRoom({
+                              room,
+                              anchorRect: { top: rect.top, bottom: rect.bottom, left: rect.left },
+                            });
+                          }}
+                          className={`sticky left-0 z-20 min-h-[40px] bg-white hover:bg-[#FAF9F6] border-r border-[#E7E3DA] shadow-[2px_0_6px_-2px_rgba(28,27,24,0.08)] flex items-center justify-between text-left cursor-pointer shrink-0 ${
                             isMobile ? 'px-1 gap-0.5' : 'px-3 gap-2'
                           }`}
                         >
-                          <div className="min-w-0 flex-1">
-                            <div className={`flex items-center ${isMobile ? 'gap-[3px]' : 'gap-1.5'}`}>
-                              <span
-                                className={`rounded-full shrink-0 ${
-                                  isMobile ? 'w-1.5 h-1.5' : 'w-2 h-2'
-                                } ${
-                                  room.hkStatus === 'clean'
-                                    ? 'bg-[#0F5132]'
-                                    : room.hkStatus === 'dirty'
-                                    ? 'bg-[#D97706]'
-                                    : room.hkStatus === 'cleaning'
-                                    ? 'bg-[#335C67]'
-                                    : 'bg-[#B91C1C]'
-                                }`}
-                              />
-                              <span
-                                className={`font-mono-num text-[#1C1B18] whitespace-nowrap ${
-                                  isMobile
-                                    ? 'text-[11px] font-bold tracking-tight'
-                                    : 'text-[13px] font-semibold truncate'
-                                }`}
-                              >
-                                {isMobile ? room.roomNumber : `P.${room.roomNumber}`}
-                              </span>
-                              {isMobile &&
-                                (room.hkStatus === 'dirty' || room.hkStatus === 'cleaning') && (
-                                  <Brush
-                                    className="w-2.5 h-2.5 text-[#D97706] shrink-0"
-                                    strokeWidth={2}
-                                  />
+                          {(() => {
+                            const hk = getRoomHkStatus(room);
+                            const hkNote = room.housekeepingNote ?? room.note ?? '';
+                            return (
+                              <>
+                                <div className="min-w-0 flex-1">
+                                  <div className={`flex items-center ${isMobile ? 'gap-[3px]' : 'gap-1.5'}`}>
+                                    <span
+                                      className={`rounded-full shrink-0 ${
+                                        isMobile ? 'w-1.5 h-1.5' : 'w-2 h-2'
+                                      } ${
+                                        hk === 'clean'
+                                          ? 'bg-[#0F5132]'
+                                          : hk === 'dirty'
+                                          ? 'bg-[#D97706]'
+                                          : hk === 'cleaning'
+                                          ? 'bg-[#0369A1]'
+                                          : 'bg-[#6B7280]'
+                                      }`}
+                                    />
+                                    <span
+                                      className={`font-mono-num text-[#1C1B18] whitespace-nowrap ${
+                                        isMobile
+                                          ? 'text-[11px] font-bold tracking-tight'
+                                          : 'text-[13px] font-semibold truncate'
+                                      }`}
+                                    >
+                                      {isMobile ? room.roomNumber : `P.${room.roomNumber}`}
+                                    </span>
+                                    {isMobile && hk === 'dirty' && (
+                                      <Brush className="w-2.5 h-2.5 text-[#D97706] shrink-0" strokeWidth={2} />
+                                    )}
+                                    {isMobile && hk === 'cleaning' && (
+                                      <Brush className="w-2.5 h-2.5 text-[#0369A1] shrink-0" strokeWidth={2} />
+                                    )}
+                                    {isMobile && hk === 'maintenance' && (
+                                      <Wrench className="w-2.5 h-2.5 text-[#6B7280] shrink-0" strokeWidth={2} />
+                                    )}
+                                  </div>
+                                  {((!isMobile && density === 'full') ||
+                                    (isMobile && showMobileRoomType)) && (
+                                    <div className="text-[9px] md:text-[10px] text-[#8A847C] truncate leading-tight">
+                                      {room.roomTypeName}
+                                    </div>
+                                  )}
+                                </div>
+                                {!isMobile && (
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {hkNote && (
+                                      <span title={hkNote} className="text-[#8A847C]">
+                                        <MessageSquare className="w-3 h-3" strokeWidth={1.75} />
+                                      </span>
+                                    )}
+                                    {hk === 'dirty' && (
+                                      <span className="px-1.5 py-0.5 rounded bg-[#FEF3C7] text-[#B45309] text-[10px] font-semibold">
+                                        Bẩn
+                                      </span>
+                                    )}
+                                    {hk === 'cleaning' && (
+                                      <span className="px-1.5 py-0.5 rounded bg-[#E0F2FE] text-[#0369A1] text-[10px] font-semibold">
+                                        Đang dọn
+                                      </span>
+                                    )}
+                                    {hk === 'maintenance' && (
+                                      <span className="px-1.5 py-0.5 rounded bg-[#F3F4F6] text-[#4B5563] text-[10px] font-semibold">
+                                        Bảo trì
+                                      </span>
+                                    )}
+                                  </div>
                                 )}
-                            </div>
-                            {((!isMobile && density === 'full') ||
-                              (isMobile && showMobileRoomType)) && (
-                              <div className="text-[9px] md:text-[10px] text-[#8A847C] truncate leading-tight">
-                                {room.roomTypeName}
-                              </div>
-                            )}
-                          </div>
-                          {!isMobile &&
-                            (room.hkStatus === 'dirty' || room.hkStatus === 'cleaning') && (
-                              <span title="Phòng bẩn — cần dọn" className="text-[#D97706] shrink-0">
-                                <Brush className="w-3.5 h-3.5" strokeWidth={1.75} />
-                              </span>
-                            )}
-                        </div>
+                              </>
+                            );
+                          })()}
+                        </button>
 
                         {/* Grid Cells + Overlay Bars (Pure View/Scroll — ZERO tap/click-to-create on empty cells!) */}
                         <div className="relative flex flex-1 overflow-hidden">
@@ -1936,6 +2150,27 @@ export const TimelineCalendarView: React.FC<TimelineCalendarViewProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {editingHkRoom && (
+        <CalendarRoomHkQuickEditor
+          room={editingHkRoom.room}
+          contextBooking={
+            bookings.find(
+              (b) =>
+                b.roomId === editingHkRoom.room.id &&
+                (b.status === 'in_house' || (b.status === 'reserved' && b.checkIn <= today))
+            ) || null
+          }
+          isMobile={isMobile}
+          anchorRect={editingHkRoom.anchorRect}
+          onClose={() => setEditingHkRoom(null)}
+          onSave={async (nextStatus, nextNote) => {
+            await updateRoomHkStatus(editingHkRoom.room, nextStatus, actor, nextNote);
+            notify(`Đã cập nhật P.${editingHkRoom.room.roomNumber}`);
+            setEditingHkRoom(null);
+          }}
+        />
       )}
     </div>
   );

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   BarChart3,
   BedDouble,
+  Brush,
   Building2,
   CalendarRange,
   ChevronDown,
@@ -26,6 +27,7 @@ import { LoginScreen } from './components/LoginScreen';
 import { SuperAdminLoginPage } from './components/SuperAdminLoginPage';
 import { DashboardView } from './components/DashboardView';
 import { RoomGridView } from './components/RoomGridView';
+import { HousekeepingView } from './components/HousekeepingView';
 import { TimelineCalendarView } from './components/TimelineCalendarView';
 import { AvailabilityFinder } from './components/AvailabilityFinder';
 import { BookingsAndGroupsView } from './components/BookingsAndGroupsView';
@@ -44,11 +46,12 @@ import { RoomMaintenanceModal } from './components/RoomMaintenanceModal';
 import { DepositResolutionModal } from './components/DepositResolutionModal';
 import { APP_INPUT_CLASS, AppModal } from './components/AppDialogs';
 import { undoBookingAction } from './lib/pmsActions';
-import { formatCurrency, formatDateVN, getRoleLabel, todayISO } from './lib/utils';
+import { formatCurrency, formatDateVN, getRoleLabel, getRoomHkStatus, todayISO } from './lib/utils';
 
 type NavKey =
   | 'dashboard'
   | 'rooms'
+  | 'housekeeping'
   | 'calendar'
   | 'finder'
   | 'bookings'
@@ -64,6 +67,7 @@ export const App: React.FC = () => {
     authLoading,
     staffProfile,
     hotelConfig,
+    rooms,
     bookings,
     actor,
     dataHydrating,
@@ -104,6 +108,12 @@ export const App: React.FC = () => {
     window.addEventListener('popstate', syncPath);
     return () => window.removeEventListener('popstate', syncPath);
   }, []);
+
+  useEffect(() => {
+    if (staffProfile?.role === 'housekeeping' && nav !== 'housekeeping') {
+      setNav('housekeeping');
+    }
+  }, [staffProfile?.role, nav]);
 
   const navigateAuthRoute = (path: '/' | '/superadmin') => {
     window.history.pushState({}, '', path);
@@ -427,14 +437,23 @@ export const App: React.FC = () => {
     );
   }
 
+  const isHousekeepingOnly = staffProfile.role === 'housekeeping';
+  const dirtyRoomsCount = rooms.filter((r) => {
+    if (!r.isActive) return false;
+    const hk = getRoomHkStatus(r);
+    return hk === 'dirty' || hk === 'cleaning';
+  }).length;
+
   const navItems: Array<{
     id: NavKey;
     label: string;
     icon: LucideIcon;
     group: 'frontdesk' | 'management';
+    badge?: number;
   }> = [
       { id: 'dashboard', label: 'Tổng quan', icon: LayoutDashboard, group: 'frontdesk' },
       { id: 'rooms', label: 'Sơ đồ phòng', icon: BedDouble, group: 'frontdesk' },
+      { id: 'housekeeping', label: 'Buồng phòng', icon: Brush, group: 'frontdesk', badge: dirtyRoomsCount },
       { id: 'calendar', label: 'Lịch Calendar', icon: CalendarRange, group: 'frontdesk' },
       { id: 'finder', label: 'Tìm phòng trống', icon: Search, group: 'frontdesk' },
       { id: 'bookings', label: 'Đơn, Đoàn & ASM', icon: ClipboardList, group: 'frontdesk' },
@@ -446,7 +465,13 @@ export const App: React.FC = () => {
       { id: 'settings', label: 'Cài đặt & Sao lưu', icon: Settings, group: 'management' },
     ];
 
-  const activeTitle = navItems.find((i) => i.id === nav)?.label || 'Like Family PMS';
+  const visibleNavItems = isHousekeepingOnly
+    ? navItems.filter((i) => i.id === 'housekeeping')
+    : navItems;
+
+  const activeTitle =
+    visibleNavItems.find((i) => i.id === (isHousekeepingOnly ? 'housekeeping' : nav))?.label ||
+    'Like Family PMS';
 
   const handleQuickUndoFromBanner = () => {
     if (!undoBanner?.bookingId) return;
@@ -499,35 +524,47 @@ export const App: React.FC = () => {
               Nghiệp vụ lễ tân
             </div>
             <div className="space-y-0.5">
-              {navItems
+              {visibleNavItems
                 .filter((i) => i.group === 'frontdesk')
                 .map((item) => {
                   const Icon = item.icon;
-                  const active = nav === item.id;
+                  const active = (isHousekeepingOnly ? 'housekeeping' : nav) === item.id;
                   return (
                     <button
                       key={item.id}
                       type="button"
+                      data-testid={`sidebar-nav-${item.id}`}
                       onClick={() => setNav(item.id)}
-                      className={`w-full h-9 px-2.5 rounded-lg text-[13px] font-medium flex items-center gap-2.5 transition-colors ${active
+                      className={`w-full h-9 px-2.5 rounded-lg text-[13px] font-medium flex items-center justify-between gap-2 transition-colors ${active
                         ? 'bg-[#E8F3EC] text-[#0F5132]'
                         : 'text-[#57534E] hover:bg-[#FAF9F6] hover:text-[#1C1B18]'
                         }`}
                     >
-                      <Icon className="w-4 h-4 shrink-0" strokeWidth={1.5} />
-                      <span className="truncate">{item.label}</span>
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Icon className="w-4 h-4 shrink-0" strokeWidth={1.5} />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {typeof item.badge === 'number' && item.badge > 0 && (
+                        <span
+                          data-testid={`nav-badge-${item.id}`}
+                          className="px-1.5 py-0.5 rounded-full bg-[#FEF3C7] text-[#B45309] text-[10px] font-mono-num font-bold shrink-0"
+                        >
+                          {item.badge}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
             </div>
           </div>
 
+          {!isHousekeepingOnly && (
           <div>
             <div className="px-2.5 mb-1.5 text-[11px] font-medium text-[#8A847C]">
               Quản trị & Tài chính
             </div>
             <div className="space-y-0.5">
-              {navItems
+              {visibleNavItems
                 .filter((i) => i.group === 'management')
                 .map((item) => {
                   const Icon = item.icon;
@@ -611,6 +648,7 @@ export const App: React.FC = () => {
                 })}
             </div>
           </div>
+          )}
         </nav>
 
         <div className="p-3 border-t border-[#E5E2DC] flex items-center justify-between gap-2">
@@ -648,23 +686,31 @@ export const App: React.FC = () => {
               </button>
             </div>
             <div className="flex-1 py-3 space-y-1 overflow-y-auto">
-              {navItems.map((item) => {
+              {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 return (
                   <button
                     key={item.id}
                     type="button"
+                    data-testid={`mobile-nav-${item.id}`}
                     onClick={() => {
                       setNav(item.id);
                       setMobileMenuOpen(false);
                     }}
-                    className={`w-full h-9 px-2.5 rounded-lg text-[13px] font-medium flex items-center gap-2.5 ${nav === item.id
+                    className={`w-full h-9 px-2.5 rounded-lg text-[13px] font-medium flex items-center justify-between gap-2 ${(isHousekeepingOnly ? 'housekeeping' : nav) === item.id
                       ? 'bg-[#E8F2EE] text-[#1B5E4B]'
                       : 'text-[#57534E] hover:bg-[#F7F6F3]'
                       }`}
                   >
-                    <Icon className="w-4 h-4" strokeWidth={1.5} />
-                    {item.label}
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="w-4 h-4 shrink-0" strokeWidth={1.5} />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {typeof item.badge === 'number' && item.badge > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-[#FEF3C7] text-[#B45309] text-[10px] font-mono-num font-bold shrink-0">
+                        {item.badge}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -702,6 +748,7 @@ export const App: React.FC = () => {
             </span>
           </div>
 
+          {!isHousekeepingOnly && (
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -718,6 +765,7 @@ export const App: React.FC = () => {
               + Đặt phòng mới
             </button>
           </div>
+          )}
         </header>
 
         <main
@@ -725,7 +773,7 @@ export const App: React.FC = () => {
             nav === 'calendar' ? 'p-0 md:p-4 lg:p-6' : 'p-4 lg:p-6'
           }`}
         >
-          {pendingDepositBookings.length > 0 && (
+          {!isHousekeepingOnly && pendingDepositBookings.length > 0 && (
             <div className="no-print mb-4 px-4 py-3 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] flex flex-wrap items-center justify-between gap-3 text-[13px] text-[#92400E]">
               <div>
                 <strong>Nhắc chủ khách sạn:</strong> Hiện có{' '}
@@ -744,7 +792,9 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {nav === 'dashboard' && (
+          {(isHousekeepingOnly || nav === 'housekeeping') && <HousekeepingView />}
+
+          {!isHousekeepingOnly && nav === 'dashboard' && (
             <DashboardView
               onSelectBooking={(b) => setActiveBookingModal({ bookingId: b.id })}
               onOpenNewSingle={() => setCreateSingleDraft({})}
@@ -755,7 +805,7 @@ export const App: React.FC = () => {
             />
           )}
 
-          {nav === 'rooms' && (
+          {!isHousekeepingOnly && nav === 'rooms' && (
             <RoomGridView
               onSelectBooking={(b) => setActiveBookingModal({ bookingId: b.id })}
               onQuickCreateBooking={(room) => setCreateSingleDraft({ room })}
@@ -764,7 +814,7 @@ export const App: React.FC = () => {
             />
           )}
 
-          {nav === 'calendar' && (
+          {!isHousekeepingOnly && nav === 'calendar' && (
             <TimelineCalendarView
               onSelectBooking={(b) => setQuickPreviewBookingId(b.id)}
               onOpenMobileMenu={() => setMobileMenuOpen(true)}
@@ -782,7 +832,7 @@ export const App: React.FC = () => {
             />
           )}
 
-          {nav === 'finder' && (
+          {!isHousekeepingOnly && nav === 'finder' && (
             <AvailabilityFinder
               onCreateSingleBooking={({ room, checkIn, checkOut }) =>
                 setCreateSingleDraft({ room, checkIn, checkOut })
@@ -793,7 +843,7 @@ export const App: React.FC = () => {
             />
           )}
 
-          {nav === 'bookings' && (
+          {!isHousekeepingOnly && nav === 'bookings' && (
             <BookingsAndGroupsView
               onSelectBooking={(b) => setActiveBookingModal({ bookingId: b.id })}
               onOpenNewSingle={() => setCreateSingleDraft({})}
@@ -801,29 +851,29 @@ export const App: React.FC = () => {
             />
           )}
 
-          {nav === 'ota' && (
+          {!isHousekeepingOnly && nav === 'ota' && (
             <OtaReconciliationView
               onSelectBooking={(b) => setActiveBookingModal({ bookingId: b.id })}
             />
           )}
 
-          {nav === 'reports' && (
+          {!isHousekeepingOnly && nav === 'reports' && (
             <ReportsSuiteView
               activeTab={reportsSubTab}
               onChangeTab={setReportsSubTab}
               onSelectBooking={(b) => setActiveBookingModal({ bookingId: b.id })}
             />
           )}
-          {nav === 'finance' && (
+          {!isHousekeepingOnly && nav === 'finance' && (
             <FinanceSuiteView
               activeTab={financeSubTab}
               onChangeTab={setFinanceSubTab}
               onSelectBooking={(b) => setActiveBookingModal({ bookingId: b.id })}
             />
           )}
-          {nav === 'forms' && <FormCustomizerView />}
-          {nav === 'staff' && <StaffAndAuditView />}
-          {nav === 'settings' && <SettingsAndAdminView />}
+          {!isHousekeepingOnly && nav === 'forms' && <FormCustomizerView />}
+          {!isHousekeepingOnly && nav === 'staff' && <StaffAndAuditView />}
+          {!isHousekeepingOnly && nav === 'settings' && <SettingsAndAdminView />}
         </main>
       </div>
 

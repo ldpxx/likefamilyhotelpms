@@ -49,6 +49,10 @@ service cloud.firestore {
       return isSuperAdmin() || (hasStaffDoc() && staffData().isActive == true);
     }
 
+    function isNotHousekeepingOnly() {
+      return isActiveStaff() && (isSuperAdmin() || !hasStaffDoc() || staffData().role != 'housekeeping');
+    }
+
     function isOwnerOrSuperAdmin() {
       return isSuperAdmin() || (hasStaffDoc() && staffData().isActive == true && staffData().role == 'owner');
     }
@@ -167,18 +171,33 @@ service cloud.firestore {
 
     // Form templates (Web App Form Customizer)
     match /form_templates/{templateId} {
-      allow read, create, update: if isActiveStaff();
+      allow read: if isActiveStaff();
+      allow create, update: if isNotHousekeepingOnly();
       allow delete: if false;
     }
 
     // Room types & Rooms — HARD DELETE PERMANENTLY BLOCKED to preserve historical bookings & reports
     match /room_types/{typeId} {
-      allow read, create, update: if isActiveStaff();
+      allow read: if isActiveStaff();
+      allow create, update: if isNotHousekeepingOnly();
       allow delete: if false;
     }
 
     match /rooms/{roomId} {
-      allow read, create, update: if isActiveStaff();
+      allow read: if isActiveStaff();
+      allow create: if isNotHousekeepingOnly();
+      allow update: if isNotHousekeepingOnly() || (
+        isActiveStaff() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'hkStatus',
+          'housekeepingStatus',
+          'note',
+          'housekeepingNote',
+          'dailyCleanedDate',
+          'housekeepingUpdatedAt',
+          'housekeepingUpdatedBy'
+        ])
+      );
       allow delete: if false;
     }
 
@@ -206,7 +225,8 @@ service cloud.firestore {
     }
 
     match /bookings/{bookingId} {
-      allow read, create, update: if isActiveStaff();
+      allow read: if isActiveStaff();
+      allow create, update: if isNotHousekeepingOnly();
       allow delete: if isSuperAdmin();
     }
 

@@ -135,6 +135,11 @@ export interface Room {
   roomTypeId: string;
   roomTypeName: string;
   hkStatus: HousekeepingStatus;
+  housekeepingStatus?: 'CLEAN' | 'DIRTY' | 'CLEANING' | 'MAINTENANCE';
+  housekeepingNote?: string;
+  dailyCleanedDate?: string;
+  housekeepingUpdatedAt?: string;
+  housekeepingUpdatedBy?: string;
   currentBookingId?: string | null;
   note?: string;
   isActive: boolean;

@@ -1183,10 +1183,10 @@ export async function checkOutBooking(
   const prevState = {
     status: booking.status,
     checkOut: booking.checkOut,
-    dailyRates: booking.dailyRates,
-    nights: booking.nights,
-    grossRoomTotal: booking.grossRoomTotal,
-    netRoomTotal: booking.netRoomTotal,
+    dailyRates: booking.dailyRates ?? [],
+    nights: booking.nights ?? 0,
+    grossRoomTotal: booking.grossRoomTotal ?? 0,
+    netRoomTotal: booking.netRoomTotal ?? booking.grossRoomTotal ?? 0,
     actualCheckOutAt: booking.actualCheckOutAt || null,
     roomId: booking.roomId,
   };
@@ -1235,6 +1235,11 @@ export async function checkOutBooking(
     tx.update(doc(db, 'rooms', booking.roomId), {
       currentBookingId: null,
       hkStatus: 'dirty',
+      housekeepingStatus: 'DIRTY',
+      housekeepingNote: 'Khách vừa trả phòng',
+      note: 'Khách vừa trả phòng',
+      housekeepingUpdatedAt: now,
+      housekeepingUpdatedBy: actor.name,
     });
 
     if (opts?.refundAmount && opts.refundAmount > 0) {
@@ -3608,9 +3613,13 @@ export async function updateRoomHkStatus(
   actor: ActorInfo,
   note?: string
 ): Promise<void> {
+  const now = new Date().toISOString();
   await updateDoc(doc(db, 'rooms', room.id), {
     hkStatus,
-    ...(note !== undefined ? { note } : {}),
+    housekeepingStatus: hkStatus.toUpperCase() as 'CLEAN' | 'DIRTY' | 'CLEANING' | 'MAINTENANCE',
+    housekeepingUpdatedAt: now,
+    housekeepingUpdatedBy: actor.name,
+    ...(note !== undefined ? { note, housekeepingNote: note } : {}),
   });
   await writeAuditLog({
     actionType: 'housekeeping_update',
@@ -3619,6 +3628,27 @@ export async function updateRoomHkStatus(
     previousState: { hkStatus: room.hkStatus },
     newState: { hkStatus },
     reason: note || 'Cập nhật trạng thái buồng phòng',
+    actor,
+  });
+}
+
+export async function markRoomDailyCleaned(
+  room: Room,
+  dateISO: string,
+  actor: ActorInfo
+): Promise<void> {
+  const now = new Date().toISOString();
+  await updateDoc(doc(db, 'rooms', room.id), {
+    dailyCleanedDate: dateISO,
+    housekeepingUpdatedAt: now,
+    housekeepingUpdatedBy: actor.name,
+  });
+  await writeAuditLog({
+    actionType: 'housekeeping_daily_clean',
+    targetId: room.id,
+    targetLabel: `P.${room.roomNumber} đã dọn lưu trú (${dateISO})`,
+    newState: { dailyCleanedDate: dateISO },
+    reason: 'Đánh dấu đã dọn vệ sinh lưu trú trong ngày',
     actor,
   });
 }
