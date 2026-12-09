@@ -30,3 +30,7 @@
 - **API Design:** `api-design-principles` (`.agent/skills/api-design-principles/SKILL.md`).
 - **Auth & RBAC:** `auth-implementation-patterns` (`.agent/skills/auth-implementation-patterns/SKILL.md`).
 - **Document / ID / Passport OCR:** `gemini-vision-ocr` (Global) for guest check-in CCCD/passport/invoice scanning on Web & Android.
+
+### 6. Git Push Hygiene (Mandatory)
+- **Chỉ đưa lên GitHub các file cần thiết để chạy & build dự án** (`src/`, `public/`, `android/`, `index.html`, `package.json`, `package-lock.json`, `tsconfig.json`, `vite.config.ts`, `capacitor.config.ts`, `firebase.json`, `firestore.rules`, `firestore.indexes.json`, `.firebaserc`, `.env.example`, `.gitignore`, `README.md`, `Progress.md`, `changelog.md`, `GEMINI.md`, `.agent/`), cùng **duy nhất 1 file `.apk` phiên bản mới nhất** nếu có yêu cầu đẩy APK.
+- **TUYỆT ĐỐI KHÔNG** dùng `git add .` bừa bãi để đẩy các file báo cáo, ảnh chụp QA, tài liệu thiết kế/audit, prompt, script test hay các `.apk` cũ (`QA_REPORTS/`, `DATA_OPTIMIZATION/`, `docs/`, `scripts/`, `tests/`, `Checklist_*.md`, `legacy_data_audit_*.md`, `PAYMENT_QA_REPORT_*.md`, `Phuong_An_*.md`, `*.apk` cũ). Luôn kiểm tra `git status` trước khi commit và cập nhật `.gitignore` (dùng `!TenFileMoiNhat.apk` khi cần thay thế APK mới nhất, đồng thời `git rm --cached` APK cũ).
