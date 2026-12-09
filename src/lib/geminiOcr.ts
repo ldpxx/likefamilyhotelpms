@@ -339,10 +339,41 @@ export async function testGeminiApiKey(
   }
 }
 
+const MONTH_MAP: Record<string, string> = {
+  JAN: '01', FEB: '02', MAR: '03', APR: '04', MAY: '05', JUN: '06',
+  JUL: '07', AUG: '08', SEP: '09', SEPT: '09', OCT: '10', NOV: '11', DEC: '12',
+};
+
+/**
+ * Normalizes OCR dates (`YYYY-MM-DD`, `dd.mm.yyyy`, `dd/mm/yyyy`, `dd-mm-yyyy`, `25 SEP 2026`)
+ * into strict `YYYY-MM-DD` for `DateInputVN` and Firestore storage.
+ */
+export function normalizeOcrDate(raw: unknown): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+
+  const dmy = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+  if (dmy) {
+    const [, d, m, y] = dmy;
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  }
+
+  const dMonY = s.toUpperCase().match(/^(\d{1,2})[\s./-]+([A-Z]{3,4})[\s./-]+(\d{4})$/);
+  if (dMonY) {
+    const [, d, mon, y] = dMonY;
+    const mm = MONTH_MAP[mon];
+    if (mm) return `${y}-${mm}-${d.padStart(2, '0')}`;
+  }
+
+  return s;
+}
+
 function buildOcrPrompt(category: GuestCategory, labels: string[]): string {
   if (category === 'vietnamese') {
     return `Bạn là hệ thống OCR giấy tờ tùy thân Việt Nam (CCCD/CMND) cho lễ tân khách sạn.
 Các ảnh đính kèm theo thứ tự: ${labels.join(', ')}.
+Hãy tự động nhận diện hướng ảnh (0°, 90°, 180°, 270°) nếu ảnh bị xoay ngang hoặc lộn ngược.
 Hãy trích xuất CHÍNH XÁC thông tin có thực trên ảnh. Tuyệt đối KHÔNG bịa đặt hoặc đoán bừa nếu ảnh mờ (để chuỗi rỗng "").
 Trả về JSON duy nhất đúng schema sau:
 {
@@ -359,9 +390,16 @@ Trả về JSON duy nhất đúng schema sau:
 
   return `You are a precision hotel front-desk OCR extractor for foreign guest immigration compliance in Vietnam (ASM portal).
 Attached images in order: ${labels.join(', ')}.
-CRITICAL RULE FOR STAY PERMIT EXPIRY:
-Compare BOTH the Visa/e-Visa validity date AND the Vietnam Immigration Entry Stamp (Dấu mộc nhập cảnh "Được phép tạm trú đến ngày / Permitted to remain until").
-ALWAYS prioritize the date stamped on the Vietnam Entry Stamp as "stayPermitExpiryDate" whenever an entry stamp is present, because border immigration officers grant the actual lawful stay limit.
+
+CRITICAL ORIENTATION & STAMP EXTRACTION RULES:
+1. AUTO-ORIENTATION (0°, 90°, 180°, 270°): Automatically detect and mentally rotate any sideways (90°/270°) or upside-down (180°) passport page, visa, or stamp before reading.
+2. VIETNAM RED ENTRY STAMP — HANDWRITTEN STAY PERMIT EXPIRY ("stayPermitExpiryDate"):
+   - Priority #1: Locate the rectangular/square RED Vietnam Immigration Entry Stamp ("CÔNG AN CỬA KHẨU / NHẬP CẢNH / ENTRY") on the passport/visa pages.
+   - Read carefully the HANDWRITTEN blue or black ballpoint pen date at the bottom line inside that red stamp box, directly below "Tạm trú đến ngày / Permitted to remain until" (often written as dd.mm.yyyy, dd/mm/yyyy, or dd-mm-yyyy, e.g. "23.12.2026" -> normalize to "2026-12-23").
+   - ALWAYS convert all dates to strict "YYYY-MM-DD" format.
+3. DISTINGUISH ENTRY DATE vs. STAY PERMIT EXPIRY:
+   - The printed/stamped date inside the same red entry stamp box (e.g. "25 SEP 2026" under "NHẬP CẢNH / ENTRY") is "entryDate" (Ngày nhập cảnh VN -> "2026-09-25") — NEVER confuse it with "stayPermitExpiryDate".
+   - Only fall back to Visa/e-Visa validity expiry if no Vietnam red entry stamp is present.
 
 Extract ONLY real visible text. Leave empty string "" if unreadable. Never fabricate data.
 Return strictly one JSON object matching this schema:
@@ -372,10 +410,10 @@ Return strictly one JSON object matching this schema:
   "dob": "YYYY-MM-DD",
   "gender": "Nam (if M/Male) or Nữ (if F/Female)",
   "nationality": "ISO 2-letter or 3-letter passport MRZ nationality code (e.g. CHN, RUS, KOR, KAZ, USA, AUS, JPN, TWN, HKG)",
-  "entryDate": "YYYY-MM-DD from Vietnam entry stamp",
-  "stayPermitExpiryDate": "YYYY-MM-DD (PRIORITIZE Vietnam Entry Stamp permitted-until date over Visa expiry)",
+  "entryDate": "YYYY-MM-DD (printed date inside red Vietnam Entry Stamp, e.g. 25 SEP 2026 -> 2026-09-25)",
+  "stayPermitExpiryDate": "YYYY-MM-DD (PRIORITIZE handwritten ballpoint date under 'Tạm trú đến ngày / Permitted to remain until' inside red Vietnam Entry Stamp, e.g. 23.12.2026 -> 2026-12-23)",
   "stayPermitSource": "entry_stamp | visa | unknown",
-  "confidenceNote": "Short Vietnamese note confirming whether date came from Entry Stamp or Visa, or if blurry"
+  "confidenceNote": "Short Vietnamese note confirming whether handwritten date came from red Entry Stamp or Visa, or if blurry"
 }`;
 }
 
@@ -529,14 +567,14 @@ export async function runGuestDocumentOcr(params: {
               visaNumber: String(parsed.visaNumber || '').trim(),
               fullName: String(parsed.fullName || '').trim(),
               gender: String(parsed.gender || '').trim(),
-              dob: String(parsed.dob || '').trim(),
+              dob: normalizeOcrDate(parsed.dob),
               nationality:
                 normalizeCountryCode(String(parsed.nationality || '').trim()) ||
                 (params.category === 'vietnamese' ? 'VN' : ''),
               address: String(parsed.address || '').trim(),
-              idIssueDate: String(parsed.idIssueDate || '').trim(),
-              entryDate: String(parsed.entryDate || '').trim(),
-              stayPermitExpiryDate: String(parsed.stayPermitExpiryDate || '').trim(),
+              idIssueDate: normalizeOcrDate(parsed.idIssueDate),
+              entryDate: normalizeOcrDate(parsed.entryDate),
+              stayPermitExpiryDate: normalizeOcrDate(parsed.stayPermitExpiryDate),
               stayPermitSource:
                 (parsed.stayPermitSource as OcrExtractedGuest['stayPermitSource']) || 'unknown',
               confidenceNote: String(parsed.confidenceNote || '').trim(),

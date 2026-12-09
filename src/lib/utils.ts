@@ -808,3 +808,34 @@ export function isBookingEligibleForPnLRevenue(
 
   return booking.status === 'in_house' || booking.status === 'checked_out' || booking.status === 'transferred';
 }
+
+/**
+ * Recursively strips `undefined` properties from plain objects and `undefined` items from arrays,
+ * while preserving Firestore special values (Timestamp, FieldValue sentinels like serverTimestamp(),
+ * deleteField(), arrayUnion(), increment()) and Date instances.
+ */
+export function stripUndefinedDeep<T>(val: T): T {
+  if (val === null || val === undefined || typeof val !== 'object') {
+    return val;
+  }
+  if (val instanceof Date) {
+    return val;
+  }
+  if (Array.isArray(val)) {
+    return val
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  // Preserve Firestore Timestamp, FieldValue sentinels (serverTimestamp, deleteField, arrayUnion, etc.), and class instances
+  const proto = Object.getPrototypeOf(val);
+  if (proto !== Object.prototype && proto !== null) {
+    return val;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+    if (v !== undefined) {
+      out[k] = stripUndefinedDeep(v);
+    }
+  }
+  return out as T;
+}

@@ -13,13 +13,18 @@ import {
   getDoc,
   getDocs,
   query,
-  runTransaction,
-  setDoc,
-  updateDoc,
+  runTransaction as fsRunTransaction,
+  setDoc as fsSetDoc,
+  updateDoc as fsUpdateDoc,
   where,
-  writeBatch,
+  writeBatch as fsWriteBatch,
   type DocumentData,
+  type DocumentReference,
+  type Firestore,
+  type SetOptions,
+  type Transaction as FirestoreTransaction,
   type UpdateData,
+  type WriteBatch,
 } from 'firebase/firestore';
 import { auth, db, getStaffCreatorAuth, usernameToInternalEmail } from './firebase';
 import {
@@ -39,6 +44,7 @@ import {
   type OccupancyReservationRequest,
 } from './occupancyService';
 import { toVietnamISODate } from './revenueMetrics';
+import { stripUndefinedDeep } from './utils';
 import { normalizeCountryCode } from './countries';
 import { DEFAULT_CUSTOMER_GROUPS, DEFAULT_HOTEL_CONFIG } from './seedData';
 import {
@@ -88,19 +94,53 @@ export interface ActorInfo {
   name: string;
 }
 
-/** Recursively removes `undefined` object properties so Firestore `set()`/`tx.set()` never throws `invalid-argument`. */
-function stripUndefined<T>(val: T): T {
-  if (Array.isArray(val)) {
-    return val.map((item) => stripUndefined(item)) as unknown as T;
-  }
-  if (val !== null && typeof val === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-      if (v !== undefined) out[k] = stripUndefined(v);
-    }
-    return out as T;
-  }
-  return val;
+/** Recursively removes `undefined` properties/items while preserving Firestore Timestamp/FieldValue sentinels. */
+const stripUndefined = stripUndefinedDeep;
+
+function setDoc<T extends DocumentData>(
+  reference: DocumentReference<T>,
+  data: T,
+  options?: SetOptions
+): Promise<void> {
+  const clean = stripUndefinedDeep(data);
+  return options ? fsSetDoc(reference, clean, options) : fsSetDoc(reference, clean);
+}
+
+function updateDoc<T extends DocumentData>(
+  reference: DocumentReference<T>,
+  data: UpdateData<T>
+): Promise<void> {
+  return fsUpdateDoc(reference, stripUndefinedDeep(data) as UpdateData<T>);
+}
+
+function writeBatch(firestore: Firestore): WriteBatch {
+  const batch = fsWriteBatch(firestore);
+  const origSet = batch.set.bind(batch);
+  const origUpdate = batch.update.bind(batch);
+  batch.set = ((ref: DocumentReference<DocumentData>, data: DocumentData, options?: SetOptions) => {
+    const clean = stripUndefinedDeep(data);
+    return options ? origSet(ref, clean, options) : origSet(ref, clean);
+  }) as WriteBatch['set'];
+  batch.update = ((ref: DocumentReference<DocumentData>, data: UpdateData<DocumentData>) =>
+    origUpdate(ref, stripUndefinedDeep(data))) as WriteBatch['update'];
+  return batch;
+}
+
+function runTransaction<T>(
+  firestore: Firestore,
+  updateFunction: (transaction: FirestoreTransaction) => Promise<T>
+): Promise<T> {
+  return fsRunTransaction(firestore, (tx) => {
+    const origSet = tx.set.bind(tx);
+    const origUpdate = tx.update.bind(tx);
+    tx.set = ((ref: DocumentReference<DocumentData>, data: DocumentData, options?: SetOptions) => {
+      const clean = stripUndefinedDeep(data);
+      return options ? origSet(ref, clean, options) : origSet(ref, clean);
+    }) as FirestoreTransaction['set'];
+    tx.update = ((ref: DocumentReference<DocumentData>, data: UpdateData<DocumentData>) =>
+      origUpdate(ref, stripUndefinedDeep(data))) as FirestoreTransaction['update'];
+    return updateFunction(tx);
+  });
 }
 
 export const SPARK_QUOTA_FRIENDLY_MESSAGE =
@@ -1453,10 +1493,10 @@ export async function updateBookingStaySchedule(params: {
   hourlyHours?: number;
   defaultNightRate?: number;
   pricingMode?:
-    | 'auto_per_night'
-    | 'keep_total_prorate'
-    | 'custom_total_prorate'
-    | 'custom_per_night';
+  | 'auto_per_night'
+  | 'keep_total_prorate'
+  | 'custom_total_prorate'
+  | 'custom_per_night';
   pricingModeLabel?: string;
   dailyRates?: DailyRate[];
   newRoomTotal?: number;
@@ -1505,9 +1545,9 @@ export async function updateBookingStaySchedule(params: {
   const resolvedDailyRates =
     params.dailyRates && params.dailyRates.length > 0
       ? params.dailyRates.map((d) => ({
-          date: d.date,
-          rate: Math.max(0, Math.round(Number(d.rate) || 0)),
-        }))
+        date: d.date,
+        rate: Math.max(0, Math.round(Number(d.rate) || 0)),
+      }))
       : isHourly
         ? [{ date: checkIn, rate: booking.grossRoomTotal }]
         : buildDailyRates(checkIn, checkOut, fallbackRate, booking.dailyRates);
@@ -1536,7 +1576,7 @@ export async function updateBookingStaySchedule(params: {
     0,
     Math.round(
       booking.paidAmount ??
-        (booking.depositPaid || 0) + (booking.guestPaid || 0)
+      (booking.depositPaid || 0) + (booking.guestPaid || 0)
     )
   );
 
@@ -1656,8 +1696,7 @@ export async function updateBookingStaySchedule(params: {
     relatedTransactionIds: refundTx ? [refundTx.id] : [],
     reason:
       params.reason ||
-      `Điều chỉnh ngày/giờ (${booking.checkIn}→${booking.checkOut} sang ${checkIn}→${checkOut}) · ${
-        pricingModeLabel || pricingMode
+      `Điều chỉnh ngày/giờ (${booking.checkIn}→${booking.checkOut} sang ${checkIn}→${checkOut}) · ${pricingModeLabel || pricingMode
       }`,
     actor,
   });
@@ -2215,25 +2254,26 @@ export async function saveBookingOccupants(
   occupants: Occupant[],
   actor: ActorInfo
 ): Promise<void> {
-  const flags = computeOccupantFlags(occupants, booking.checkOut);
-  const primary = occupants.find((o) => o.isPrimary) || occupants[0];
+  const cleanOccupants = stripUndefinedDeep(occupants);
+  const flags = computeOccupantFlags(cleanOccupants, booking.checkOut);
+  const primary = cleanOccupants.find((o) => o.isPrimary) || cleanOccupants[0];
   await updateDoc(doc(db, 'bookings', booking.id), {
-    occupants,
-    primaryGuestName: primary?.fullName || booking.primaryGuestName,
-    primaryGuestNormalizedName: normalizeVietnamese(primary?.fullName || booking.primaryGuestName),
-    primaryGuestPhone: primary?.phone || booking.primaryGuestPhone,
-    primaryGuestIdNumber: primary?.idNumber || booking.primaryGuestIdNumber,
+    occupants: cleanOccupants,
+    primaryGuestName: primary?.fullName || booking.primaryGuestName || '',
+    primaryGuestNormalizedName: normalizeVietnamese(primary?.fullName || booking.primaryGuestName || ''),
+    primaryGuestPhone: primary?.phone || booking.primaryGuestPhone || '',
+    primaryGuestIdNumber: primary?.idNumber || booking.primaryGuestIdNumber || '',
     ...flags,
     searchTokens: buildBookingSearchTokens({
       bookingCode: booking.bookingCode,
       roomNumber: booking.roomNumber,
-      primaryGuestName: primary?.fullName || booking.primaryGuestName,
-      primaryGuestPhone: primary?.phone || booking.primaryGuestPhone,
-      primaryGuestIdNumber: primary?.idNumber || booking.primaryGuestIdNumber,
-      otaBookingRef: booking.otaBookingRef,
-      groupName: booking.groupName,
-      occupants,
-    }),
+      primaryGuestName: primary?.fullName || booking.primaryGuestName || '',
+      primaryGuestPhone: primary?.phone || booking.primaryGuestPhone || '',
+      primaryGuestIdNumber: primary?.idNumber || booking.primaryGuestIdNumber || '',
+      otaBookingRef: booking.otaBookingRef || '',
+      groupName: booking.groupName || '',
+      occupants: cleanOccupants,
+    }).filter((t): t is string => typeof t === 'string' && t.trim().length > 0),
     updatedAt: new Date().toISOString(),
   });
 

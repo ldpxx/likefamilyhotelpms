@@ -7,6 +7,16 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.3.4] - 09/12/2026 (Fix lỗi `Unsupported field value: undefined` & Nâng cấp AI OCR đọc ngày viết tay trên dấu mộc nhập cảnh)
+
+### Fixed
+- `src/lib/utils.ts`, `src/lib/pmsActions.ts`, `src/lib/occupancyService.ts`, `src/components/OccupantOcrPanel.tsx`:
+  - Bổ sung `stripUndefinedDeep()` loại bỏ đệ quy mọi key `undefined` trong object lồng nhau & mảng (bảo toàn `Timestamp`, `FieldValue`, `Date`) và bọc toàn bộ lệnh `setDoc()`, `updateDoc()`, `writeBatch()`, `runTransaction()`.
+  - Chuẩn hóa các trường tùy chọn & ảnh giấy tờ khi lưu hồ sơ khách (`saveBookingOccupants`, `upsertGuestProfile`, `saveGuestDocumentImages`) để không bao giờ phát sinh `Unsupported field value: undefined` khi chỉ tải 1–2 ảnh hoặc bỏ trống trường phụ.
+- `src/lib/geminiOcr.ts`:
+  - Nâng cấp `buildOcrPrompt()` tự động nhận diện hướng ảnh (`0°/90°/180°/270°`), ưu tiên trích xuất ngày viết tay dưới *"Tạm trú đến ngày / Permitted to remain until"* trong khung dấu mộc đỏ (`stayPermitExpiryDate`) và phân biệt rõ với ngày nhập cảnh in trên dấu mộc (`entryDate`).
+  - Bổ sung `normalizeOcrDate()` chuẩn hóa `23.12.2026` / `23/12/2026` / `25 SEP 2026` về `YYYY-MM-DD`.
+
 ## [2.3.3] - 09/12/2026 (Sửa lỗi Quét AI OCR gặp HTTP 503 High Demand & Fallback 4 model Vision cố định — Đã deploy Web & APK)
 
 ### Fixed

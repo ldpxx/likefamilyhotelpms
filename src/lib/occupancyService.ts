@@ -15,7 +15,7 @@ import type {
   OccupancyInterval,
   RoomMaintenance,
 } from '../types/pms';
-import { addDays, isBookingBlockingCalendar } from './utils';
+import { addDays, isBookingBlockingCalendar, stripUndefinedDeep } from './utils';
 import { dateTimeToMs, getBookingInterval, toVietnamISODate } from './revenueMetrics';
 
 export const OCCUPANCY_COLLECTION = 'room_occupancy';
@@ -250,7 +250,7 @@ export function applyOccupancyPlanInTransaction(
   plan: OccupancyTransactionPlan
 ): void {
   for (const w of plan.writes) {
-    tx.set(doc(db, OCCUPANCY_COLLECTION, w.docId), w.data);
+    tx.set(doc(db, OCCUPANCY_COLLECTION, w.docId), stripUndefinedDeep(w.data));
   }
 }
 
@@ -393,7 +393,7 @@ export function applyDeltaOccupancyPlanInBatch(
   plan: OccupancyTransactionPlan
 ): void {
   for (const w of plan.writes) {
-    batch.set(doc(db, OCCUPANCY_COLLECTION, w.docId), w.data);
+    batch.set(doc(db, OCCUPANCY_COLLECTION, w.docId), stripUndefinedDeep(w.data));
   }
 }
 
@@ -493,7 +493,7 @@ export async function auditAndRebuildOccupancy(
       const chunk = toWrite.slice(i, i + 350);
       const batch = writeBatch(db);
       for (const item of chunk) {
-        batch.set(doc(db, OCCUPANCY_COLLECTION, item.docId), item.data);
+        batch.set(doc(db, OCCUPANCY_COLLECTION, item.docId), stripUndefinedDeep(item.data));
       }
       await batch.commit();
       rebuiltDocsWritten += chunk.length;

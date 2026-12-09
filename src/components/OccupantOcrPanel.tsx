@@ -314,23 +314,23 @@ export const OccupantOcrPanel: React.FC<OccupantOcrPanelProps> = ({ booking }) =
     }
     setSaving(true);
     try {
-      // 1. Upsert Guest in `guests` collection
+      // 1. Upsert Guest in `guests` collection (strictly normalized, zero undefined fields)
       const { guestId } = await upsertGuestProfile(
         {
           id: activeOcc.guestId,
           guestCategory: activeOcc.guestCategory,
-          fullName: activeOcc.fullName,
-          phone: activeOcc.phone,
-          gender: activeOcc.gender,
-          dob: activeOcc.dob,
-          nationality: activeOcc.nationality,
+          fullName: activeOcc.fullName.trim(),
+          phone: activeOcc.phone || '',
+          gender: activeOcc.gender || '',
+          dob: activeOcc.dob || '',
+          nationality: activeOcc.nationality || '',
           idType: activeOcc.guestCategory === 'vietnamese' ? 'cccd' : 'visa_passport',
-          idNumber: activeOcc.idNumber,
-          visaNumber: activeOcc.visaNumber,
-          idIssueDate: activeOcc.idIssueDate,
-          address: activeOcc.address,
-          entryDate: activeOcc.entryDate,
-          stayPermitExpiryDate: activeOcc.stayPermitExpiryDate,
+          idNumber: activeOcc.idNumber || '',
+          visaNumber: activeOcc.visaNumber || '',
+          idIssueDate: activeOcc.idIssueDate || '',
+          address: activeOcc.address || '',
+          entryDate: activeOcc.entryDate || '',
+          stayPermitExpiryDate: activeOcc.stayPermitExpiryDate || '',
         },
         guests
       );
@@ -346,23 +346,34 @@ export const OccupantOcrPanel: React.FC<OccupantOcrPanelProps> = ({ booking }) =
           guestId,
           bookingId: booking.id,
           occupantId: activeOcc.occupantId,
-          guestName: activeOcc.fullName,
+          guestName: activeOcc.fullName.trim(),
           guestCategory: activeOcc.guestCategory,
-          frontImageBase64: frontSlot.storageBase64,
-          backImageBase64: backSlot.storageBase64,
-          entryStampImageBase64: stampSlot.storageBase64,
+          frontImageBase64: frontSlot.storageBase64 ?? null,
+          backImageBase64: backSlot.storageBase64 ?? null,
+          entryStampImageBase64: stampSlot.storageBase64 ?? null,
           actor,
         });
         documentId = savedDoc.id;
       }
 
-      // 3. Update occupants list on booking (storing ONLY lightweight metadata, NEVER Base64!)
+      // 3. Update occupants list on booking (storing ONLY lightweight metadata, NEVER Base64 or undefined!)
       const nextOccupants = occupants.map((o) => {
         if (o.occupantId !== activeOcc.occupantId) return o;
         return {
           ...o,
           guestId,
           documentId,
+          fullName: (o.fullName || '').trim(),
+          phone: o.phone || '',
+          gender: o.gender || '',
+          dob: o.dob || '',
+          nationality: o.nationality || '',
+          idNumber: o.idNumber || '',
+          visaNumber: o.visaNumber || '',
+          idIssueDate: o.idIssueDate || '',
+          address: o.address || '',
+          entryDate: o.entryDate || '',
+          stayPermitExpiryDate: o.stayPermitExpiryDate || '',
           hasFrontPhoto: Boolean(frontSlot.storageBase64),
           hasBackPhoto: Boolean(backSlot.storageBase64),
           hasStampPhoto: Boolean(stampSlot.storageBase64),
