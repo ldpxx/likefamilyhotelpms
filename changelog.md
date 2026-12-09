@@ -7,6 +7,11 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.3.1] - 09/12/2026 (Loại bỏ Service Worker cache cũ trong Android APK — Đã xuất APK mới)
+
+### Fixed
+- `index.html`, `android/app/build.gradle`: tự động gỡ `serviceWorker` & xóa `CacheStorage` cũ khi chạy trên Capacitor Native và loại bỏ `sw.js`/`registerSW.js`/`workbox-*.js` khỏi `android/app/src/main/assets/public/` để cài đè APK mới không bị Android WebView giữ lại giao diện/code cũ; xuất [LikeFamilyPMS_Housekeeping_v2.3.1_2026-12-09.apk](./LikeFamilyPMS_Housekeeping_v2.3.1_2026-12-09.apk) (`versionCode: 8`, `4.51 MB`, `SW_COUNT=0`, `hasHK=True`, `has25Flash=True`, `has31Img=False`).
+
 ## [2.3.0] - 09/12/2026 (Phân hệ Buồng phòng toàn diện, Phân quyền cô lập & Sửa trực tiếp trên Calendar — Đã deploy Web & APK)
 
 ### Added

@@ -6,6 +6,34 @@
     <meta name="theme-color" content="#1B5E4B" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <title>Like Family PMS — Quản lý Khách sạn</title>
+    <script>
+      (function () {
+        try {
+          var isCap =
+            window.Capacitor &&
+            typeof window.Capacitor.isNativePlatform === 'function' &&
+            window.Capacitor.isNativePlatform();
+          if (!isCap) return;
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.getRegistrations().then(function (regs) {
+              if (!regs || regs.length === 0) return;
+              Promise.all(regs.map(function (r) { return r.unregister(); })).finally(function () {
+                if ('caches' in window) {
+                  caches.keys().then(function (keys) {
+                    return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                  }).finally(function () {
+                    if (!sessionStorage.getItem('lfpms_cap_sw_cleared')) {
+                      sessionStorage.setItem('lfpms_cap_sw_cleared', '1');
+                      window.location.reload();
+                    }
+                  });
+                }
+              });
+            });
+          }
+        } catch (e) {}
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
