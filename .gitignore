@@ -12,3 +12,24 @@ gohost_uiux
 tsconfig.tsbuildinfo
 *.log
 *.zip
+
+# Reports, QA artifacts, docs, prompts & test/script harnesses (keep local only)
+QA_REPORTS/
+DATA_OPTIMIZATION/
+docs/
+tests/
+scripts/
+Checklist_*.md
+legacy_data_audit_*.md
+like_family_pms_design.md
+PAYMENT_QA_REPORT_*.md
+Phuong_An_*.md
+qa_test_report_*.md
+test_progress.md
+gohost_ui_reference.md
+master_prompt.md
+prompt_test_app.md
+
+# Ignore old APKs; only track the latest release APK
+*.apk
+!LikeFamilyPMS_Housekeeping_v2.3.2_2026-12-09.apk
