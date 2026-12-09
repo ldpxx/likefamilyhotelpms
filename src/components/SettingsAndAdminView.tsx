@@ -34,7 +34,7 @@ import type {
   SystemAiConfig,
 } from '../types/pms';
 import { VIETNAM_BANKS } from '../lib/vietqr';
-import { saveSystemAiConfig, testGeminiApiKey } from '../lib/geminiOcr';
+import { isModelAllowed, saveSystemAiConfig, testGeminiApiKey, VISION_OCR_DEFAULT_MODEL } from '../lib/geminiOcr';
 import {
   ensureServiceCatalogConfig,
   executeSafePruneGuestDocuments,
@@ -371,7 +371,9 @@ export const SettingsAndAdminView: React.FC = () => {
         if (snap.exists()) {
           const data = snap.data() as SystemAiConfig;
           setApiKeys(data.geminiApiKeys || []);
-          setPreferredModel(data.preferredModel || '');
+          setPreferredModel(
+            isModelAllowed(data.preferredModel) ? data.preferredModel! : VISION_OCR_DEFAULT_MODEL
+          );
         }
       })
       .catch(() => { });

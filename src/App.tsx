@@ -48,7 +48,7 @@ import { APP_INPUT_CLASS, AppModal } from './components/AppDialogs';
 import { undoBookingAction } from './lib/pmsActions';
 import { formatCurrency, formatDateVN, getRoleLabel, getRoomHkStatus, todayISO } from './lib/utils';
 
-export const APP_VERSION = 'v2.3.2';
+export const APP_VERSION = 'v2.3.3';
 
 type NavKey =
   | 'dashboard'

@@ -7,6 +7,16 @@ Tất cả các thay đổi quan trọng của dự án **Like Family PMS** đ�
 
 ---
 
+## [2.3.3] - 09/12/2026 (Sửa lỗi Quét AI OCR gặp HTTP 503 High Demand & Fallback 4 model Vision cố định — Đã deploy Web & APK)
+
+### Fixed
+- `src/lib/geminiOcr.ts`, `src/components/SettingsAndAdminView.tsx`:
+  - Loại bỏ hoàn toàn alias động `*-latest` (`gemini-flash-latest`, `gemini-pro-latest`) khỏi danh sách model hợp lệ (`BLOCKED_MODEL_PATTERNS`), tự động bỏ qua nếu `localStorage` hoặc Firestore còn cache `gemini-flash-latest` / `gemini-3.1-flash-image`.
+  - Khóa chuỗi 4 model Vision OCR ổn định: **`gemini-2.5-flash` → `gemini-2.5-flash-lite` → `gemini-2.0-flash` → `gemini-2.0-flash-lite`**.
+  - Bổ sung cơ chế retry sau `1.2s` khi gặp **`HTTP 503` (High Demand / Unavailable)**, sau đó tự động fallback sang model kế tiếp cho toàn bộ mã `503/502/500/429/404` và lỗi mạng đơn lẻ trước khi xoay sang API key tiếp theo; giữ nguyên Zero Mock Fallback.
+- Kiểm thử Playwright Emulator (`127.0.0.1`) xác nhận `HTTP 503` trên `gemini-2.5-flash` tự retry & phục hồi sang `gemini-2.5-flash-lite` thành công (`GEMINI_OCR_VISION_MODEL_QA_PASSED`, `0` lỗi console).
+- Deploy Web Hosting (`https://likefamilypms.web.app`, `5.75s`, `DIST_EMU_HITS=0`) và xuất [LikeFamilyPMS_Housekeeping_v2.3.3_2026-12-09.apk](./LikeFamilyPMS_Housekeeping_v2.3.3_2026-12-09.apk) (`versionCode: 10`, `4,735,127 bytes` / `4.52 MB`).
+
 ## [2.3.2] - 09/12/2026 (Hiển thị mã phiên bản cạnh tên Like Family & Self-destructing SW cho Android APK)
 
 ### Added

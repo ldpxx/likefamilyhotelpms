@@ -32,4 +32,4 @@ prompt_test_app.md
 
 # Ignore old APKs; only track the latest release APK
 *.apk
-!LikeFamilyPMS_Housekeeping_v2.3.2_2026-12-09.apk
+!LikeFamilyPMS_Housekeeping_v2.3.3_2026-12-09.apk
